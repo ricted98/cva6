@@ -296,9 +296,11 @@ module instr_tracer #(
 
 
   initial begin
-    #15ns;
-    create_file(hart_id_i);
-    trace();
+    if ($test$plusargs("CVA6_TRACE")) begin
+      #15ns;
+      create_file(hart_id_i);
+      trace();
+    end
   end
 
   final begin
