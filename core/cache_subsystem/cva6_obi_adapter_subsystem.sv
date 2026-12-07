@@ -13,7 +13,7 @@
 // OBI, tells the slave which fetches the frontend gives up: it may answer
 // them at once with dummy data, or ignore it.
 
-`include "obi/typedef.svh"
+`include "obi_types.svh"
 `include "utils_macros.svh"
 
 module cva6_obi_adapter_subsystem
