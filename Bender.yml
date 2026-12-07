@@ -14,7 +14,7 @@ dependencies:
   hpdcache:
     git: "https://github.com/ricted98/cv-hpdcache.git"
     rev: main-setup-patches # upstream 40d2897 + local bufferable patch + tc_sram guard
-    pass_targets: ["hpdcache_axi"]
+    pass_targets: ["hpdcache_axi", "hpdcache_tc_sram"]
   obi: { git: "https://github.com/pulp-platform/obi.git", version: 0.1.7 }
   tech_cells_generic:
     { git: "https://github.com/pulp-platform/tech_cells_generic.git", version: 0.2.13 }
@@ -267,6 +267,7 @@ sources:
       - core/cache_subsystem/cva6_hpdcache_wrapper.sv
       - core/cache_subsystem/cva6_hpicache_if_adapter.sv
       - core/cache_subsystem/cva6_hpicache_wrapper.sv
+      - core/cache_subsystem/hpdcache_tc_sram.sv
 
       # Physical Memory Protection
       - core/pmp/src/pmp.sv
