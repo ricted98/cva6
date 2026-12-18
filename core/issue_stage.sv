@@ -213,9 +213,9 @@ module issue_stage
   logic [CVA6Cfg.NrCommitPorts-1:0] rename_commit_rd_is_fpr;
 
   // ---------------------------------------------------------
-  // 2. Manage instructions in a scoreboard
+  // 2. Manage instructions in the reorder buffer
   // ---------------------------------------------------------
-  scoreboard #(
+  rob #(
       .CVA6Cfg   (CVA6Cfg),
       .rs3_len_t (rs3_len_t),
       .bp_resolve_t(bp_resolve_t),
@@ -223,7 +223,7 @@ module issue_stage
       .forwarding_t(forwarding_t),
       .exception_t(exception_t),
       .scoreboard_entry_t(scoreboard_entry_t)
-  ) i_scoreboard (
+  ) i_rob (
       .clk_i,
       .rst_ni,
       .sb_full_o               (sb_full_o),

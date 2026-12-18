@@ -181,8 +181,8 @@ ${CVA6_REPO_DIR}/core/serdiv.sv
 ${CVA6_REPO_DIR}/core/perf_counters.sv
 ${CVA6_REPO_DIR}/core/ariane_regfile_ff.sv
 ${CVA6_REPO_DIR}/core/ariane_regfile_fpga.sv
-// NOTE: scoreboard.sv modified for DSIM (unchanged for other simulators)
-${CVA6_REPO_DIR}/core/scoreboard.sv
+// NOTE: rob.sv modified for DSIM (unchanged for other simulators)
+${CVA6_REPO_DIR}/core/rob.sv
 ${CVA6_REPO_DIR}/core/raw_checker.sv
 ${CVA6_REPO_DIR}/core/rename_table.sv
 ${CVA6_REPO_DIR}/core/store_buffer.sv

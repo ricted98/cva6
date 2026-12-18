@@ -235,7 +235,7 @@ sources:
       - core/perf_counters.sv
       - core/ariane_regfile_ff.sv
       - core/ariane_regfile_fpga.sv
-      - core/scoreboard.sv
+      - core/rob.sv
       - core/raw_checker.sv
       - core/rename_table.sv
       - core/store_buffer.sv

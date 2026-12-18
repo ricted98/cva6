@@ -10,11 +10,11 @@
 //
 // Author: Florian Zaruba, ETH Zurich
 // Date: 08.04.2017
-// Description: Scoreboard - keeps track of all decoded, issued and committed instructions
+// Description: Reorder buffer - keeps track of all decoded, issued and committed instructions
 
 `include "utils_macros.svh"
 
-module scoreboard #(
+module rob #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
     parameter type bp_resolve_t = logic,
     parameter type exception_t = logic,

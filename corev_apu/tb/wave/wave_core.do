@@ -12,7 +12,7 @@ add wave -noupdate -group id_stage -group compressed_decoder /ariane_tb/dut/i_ar
 add wave -noupdate -group id_stage -group instr_realigner /ariane_tb/dut/i_ariane/id_stage_i/instr_realigner_i/*
 add wave -noupdate -group id_stage /ariane_tb/dut/i_ariane/id_stage_i/*
 
-add wave -noupdate -group issue_stage -group scoreboard /ariane_tb/dut/i_ariane/issue_stage_i/i_scoreboard/*
+add wave -noupdate -group issue_stage -group rob /ariane_tb/dut/i_ariane/issue_stage_i/i_rob/*
 add wave -noupdate -group issue_stage -group issue_read_operands /ariane_tb/dut/i_ariane/issue_stage_i/i_issue_read_operands/*
 add wave -noupdate -group issue_stage -group rename /ariane_tb/dut/i_ariane/issue_stage_i/i_re_name/*
 add wave -noupdate -group issue_stage /ariane_tb/dut/i_ariane/issue_stage_i/*

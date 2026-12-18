@@ -164,7 +164,7 @@ ${CVA6_ROOT}/core/serdiv.sv
 ${CVA6_ROOT}/core/perf_counters.sv
 ${CVA6_ROOT}/core/ariane_regfile_ff.sv
 ${CVA6_ROOT}/core/ariane_regfile_fpga.sv
-${CVA6_ROOT}/core/scoreboard.sv
+${CVA6_ROOT}/core/rob.sv
 ${CVA6_ROOT}/core/raw_checker.sv
 ${CVA6_ROOT}/core/store_buffer.sv
 ${CVA6_ROOT}/core/amo_buffer.sv
