@@ -352,6 +352,8 @@ module issue_stage
       .issue_instr_valid_i     (issue_instr_valid_sb_iro),
       .issue_ack_o             (issue_ack_iro_sb),
       .fwd_i                   (fwd),
+      .rs_producer_valid_i     (rename_rs_producer_valid),
+      .rs_producer_tag_i       (rename_rs_producer_tag),
       .fu_data_o               (fu_data_o),
       .alu_bypass_o            (alu_bypass_o),
       .rs1_forwarding_o        (rs1_forwarding_o),

@@ -14,6 +14,7 @@
 //              This also includes all the forwarding logic
 
 `include "utils_macros.svh"
+`include "common_cells/assertions.svh"
 
 module issue_read_operands
   import ariane_pkg::*;
@@ -48,6 +49,10 @@ module issue_read_operands
     output logic [CVA6Cfg.NrIssuePorts-1:0] issue_ack_o,
     // Forwarding - SCOREBOARD
     input forwarding_t fwd_i,
+    // Source operand has an in-flight producer, per rs1, rs2, rs3 - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_valid_i,
+    // Tag of that producer - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.TRANS_ID_BITS-1:0] rs_producer_tag_i,
     // FU data useful to execute instruction - EX_STAGE
     output fu_data_t [CVA6Cfg.NrIssuePorts-1:0] fu_data_o,
     // ALU to ALU bypass control - EX_STAGE
@@ -175,45 +180,42 @@ module issue_read_operands
   logic [CVA6Cfg.NrIssuePorts-1:0] branch_valid_n, branch_valid_q;
   logic [CVA6Cfg.NrIssuePorts-1:0] cvxif_valid_n, cvxif_valid_q;
   logic [31:0] cvxif_off_instr_n, cvxif_off_instr_q;
-  logic                                                            cvxif_instruction_valid;
+  logic                                                        cvxif_instruction_valid;
 
   //RAW detection
-  logic [ CVA6Cfg.NrIssuePorts-1:0][    CVA6Cfg.TRANS_ID_BITS-1:0] idx_hzd_rs1;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs1_raw_check;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs1_has_raw;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs1_fpr;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] idx_hzd_rs1;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs1_raw_check;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs1_has_raw;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs1_fpr;
 
-  logic [ CVA6Cfg.NrIssuePorts-1:0][    CVA6Cfg.TRANS_ID_BITS-1:0] idx_hzd_rs2;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs2_raw_check;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs2_has_raw;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs2_fpr;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] idx_hzd_rs2;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs2_raw_check;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs2_has_raw;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs2_fpr;
 
-  logic [ CVA6Cfg.NrIssuePorts-1:0][    CVA6Cfg.TRANS_ID_BITS-1:0] idx_hzd_rs3;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs3_raw_check;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs3_has_raw;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs3_fpr;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs3_gpr_cvxif;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] idx_hzd_rs3;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs3_raw_check;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs3_has_raw;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs3_fpr;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs3_gpr_cvxif;
 
-
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] rd_list;
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                rd_fpr;
 
   //fwd logic
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][             CVA6Cfg.XLEN-1:0] fwd_res;
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                fwd_res_valid;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][         CVA6Cfg.XLEN-1:0] fwd_res;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                            fwd_res_valid;
 
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                rs1_is_not_csr;
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                rs2_is_not_csr;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                            rs1_is_not_csr;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                            rs2_is_not_csr;
 
-  logic [ CVA6Cfg.NrIssuePorts-1:0][             CVA6Cfg.XLEN-1:0] rs3;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][         CVA6Cfg.XLEN-1:0] rs3;
 
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs1_valid;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs2_valid;
-  logic [ CVA6Cfg.NrIssuePorts-1:0]                                rs3_valid;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs1_valid;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs2_valid;
+  logic [ CVA6Cfg.NrIssuePorts-1:0]                            rs3_valid;
 
-  logic [ CVA6Cfg.NrIssuePorts-1:0][             CVA6Cfg.XLEN-1:0] rs1_res;
-  logic [ CVA6Cfg.NrIssuePorts-1:0][             CVA6Cfg.XLEN-1:0] rs2_res;
-  logic [ CVA6Cfg.NrIssuePorts-1:0][             CVA6Cfg.XLEN-1:0] rs3_res;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][         CVA6Cfg.XLEN-1:0] rs1_res;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][         CVA6Cfg.XLEN-1:0] rs2_res;
+  logic [ CVA6Cfg.NrIssuePorts-1:0][         CVA6Cfg.XLEN-1:0] rs3_res;
 
 
   logic [CVA6Cfg.NrIssuePorts-1:0][31:0] tinst_n, tinst_q;  // transformed instruction
@@ -478,59 +480,18 @@ module issue_read_operands
   // ----------------------------------
   // Renaming
   // ----------------------------------
-  for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-    assign rd_list[i] = fwd_i.sbe[i].rd;
-    assign rd_fpr[i]  = CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(fwd_i.sbe[i].op);
-  end
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_rename_lookup
+    assign rs1_raw_check[i] = rs_producer_valid_i[i][0];
+    assign idx_hzd_rs1[i]   = rs_producer_tag_i[i][0];
+    assign rs1_has_raw[i]   = rs1_raw_check[i] && !issue_instr_i[i].use_zimm;
 
-  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_raw_checks
-    raw_checker #(
-        .CVA6Cfg(CVA6Cfg)
-    ) i_rs1_last_raw (
-        .clk_i(clk_i),
-        .rst_ni(rst_ni),
-        .rs_i(issue_instr_i[i].rs1),
-        .rs_fpr_i(rs1_fpr[i]),
-        .rd_i(rd_list),
-        .rd_fpr_i(rd_fpr),
-        .still_issued_i(fwd_i.still_issued),
-        .issue_pointer_i(fwd_i.issue_pointer),
-        .idx_o(idx_hzd_rs1[i]),
-        .valid_o(rs1_raw_check[i])
-    );
-    assign rs1_has_raw[i] = rs1_raw_check[i] && !issue_instr_i[i].use_zimm;
+    assign rs2_raw_check[i] = rs_producer_valid_i[i][1];
+    assign idx_hzd_rs2[i]   = rs_producer_tag_i[i][1];
+    assign rs2_has_raw[i]   = rs2_raw_check[i];
 
-    raw_checker #(
-        .CVA6Cfg(CVA6Cfg)
-    ) i_rs2_last_raw (
-        .clk_i(clk_i),
-        .rst_ni(rst_ni),
-        .rs_i(issue_instr_i[i].rs2),
-        .rs_fpr_i(rs2_fpr[i]),
-        .rd_i(rd_list),
-        .rd_fpr_i(rd_fpr),
-        .still_issued_i(fwd_i.still_issued),
-        .issue_pointer_i(fwd_i.issue_pointer),
-        .idx_o(idx_hzd_rs2[i]),
-        .valid_o(rs2_raw_check[i])
-    );
-    assign rs2_has_raw[i] = rs2_raw_check[i];
-
-    raw_checker #(
-        .CVA6Cfg(CVA6Cfg)
-    ) i_rs3_last_raw (
-        .clk_i(clk_i),
-        .rst_ni(rst_ni),
-        .rs_i(issue_instr_i[i].result[ariane_pkg::REG_ADDR_SIZE-1:0]),
-        .rs_fpr_i(rs3_fpr[i]),
-        .rd_i(rd_list),
-        .rd_fpr_i(rd_fpr),
-        .still_issued_i(fwd_i.still_issued),
-        .issue_pointer_i(fwd_i.issue_pointer),
-        .idx_o(idx_hzd_rs3[i]),
-        .valid_o(rs3_raw_check[i])
-    );
-    assign rs3_has_raw[i] = rs3_raw_check[i] && (rs3_fpr[i] || rs3_gpr_cvxif[i]);
+    assign rs3_raw_check[i] = rs_producer_valid_i[i][2];
+    assign idx_hzd_rs3[i]   = rs_producer_tag_i[i][2];
+    assign rs3_has_raw[i]   = rs3_raw_check[i] && (rs3_fpr[i] || rs3_gpr_cvxif[i]);
   end
 
   // ----------------------------------
@@ -1125,5 +1086,73 @@ module issue_read_operands
     else `ASSERT_WARNING("Got unknown value in one of the operands");
   end
   //pragma translate_on
+
+`ifdef INC_ASSERT
+  // The rename table agrees with a raw_checker search of the scoreboard, and binds in-flight
+  // entries only
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] reference_rd_list;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                reference_rd_is_fpr;
+
+  for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin : gen_reference_rd
+    assign reference_rd_list[i]   = fwd_i.sbe[i].rd;
+    assign reference_rd_is_fpr[i] = CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(fwd_i.sbe[i].op);
+  end
+
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_rename_lockstep
+    logic [2:0][ariane_pkg::REG_ADDR_SIZE-1:0] reference_rs;
+    logic [2:0]                                reference_rs_is_fpr;
+
+    assign reference_rs = {
+      issue_instr_i[i].result[ariane_pkg::REG_ADDR_SIZE-1:0],
+      issue_instr_i[i].rs2,
+      issue_instr_i[i].rs1
+    };
+    assign reference_rs_is_fpr = {rs3_fpr[i], rs2_fpr[i], rs1_fpr[i]};
+
+    for (genvar j = 0; j < 3; j++) begin : gen_operand
+      logic                             table_valid;
+      logic [CVA6Cfg.TRANS_ID_BITS-1:0] table_tag;
+      logic                             reference_valid;
+      logic [CVA6Cfg.TRANS_ID_BITS-1:0] reference_tag;
+
+      assign table_valid = rs_producer_valid_i[i][j];
+      assign table_tag   = rs_producer_tag_i[i][j];
+
+      raw_checker #(
+          .CVA6Cfg(CVA6Cfg)
+      ) i_reference_raw_checker (
+          .clk_i          (clk_i),
+          .rst_ni         (rst_ni),
+          .rs_i           (reference_rs[j]),
+          .rs_fpr_i       (reference_rs_is_fpr[j]),
+          .rd_i           (reference_rd_list),
+          .rd_fpr_i       (reference_rd_is_fpr),
+          .still_issued_i (fwd_i.still_issued),
+          .issue_pointer_i(fwd_i.issue_pointer),
+          .idx_o          (reference_tag),
+          .valid_o        (reference_valid)
+      );
+
+      `ASSERT(RenameLockstep_A,
+              issue_instr_valid_i[i] |-> (table_valid == reference_valid) &&
+                  (!reference_valid || (table_tag == reference_tag)),
+              clk_i, !rst_ni, $sformatf(
+              "[rename_table] slot %0d rs%0d: table {%0b,%0d} raw_checker {%0b,%0d}",
+              i,
+              j + 1,
+              table_valid,
+              table_tag,
+              reference_valid,
+              reference_tag
+              ))
+
+      `ASSERT(
+          RenameInFlight_A, table_valid |-> fwd_i.still_issued[table_tag], clk_i, !rst_ni,
+          $sformatf(
+          "[rename_table] slot %0d rs%0d: binding to entry %0d, not in flight", i, j + 1, table_tag
+          ))
+    end
+  end
+`endif
 
 endmodule
