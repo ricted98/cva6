@@ -86,6 +86,23 @@ module scoreboard #(
     // CVXIF destination register - ISSUE_STAGE
     input logic [4:0] x_rd_i,
 
+    // Binding overwritten by each allocated entry, to be stored in it - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0] prev_producer_valid_i,
+    // Tag of that binding - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] prev_producer_tag_i,
+    // Entry cancelled on a mispredict - RENAME_TABLE
+    output logic cancel_valid_o,
+    // Tag of the cancelled entry - RENAME_TABLE
+    output logic [CVA6Cfg.TRANS_ID_BITS-1:0] cancel_tag_o,
+    // Its destination register - RENAME_TABLE
+    output logic [ariane_pkg::REG_ADDR_SIZE-1:0] cancel_rd_o,
+    // Its destination is an FPR - RENAME_TABLE
+    output logic cancel_rd_is_fpr_o,
+    // Binding it overwrote, stored at its allocation - RENAME_TABLE
+    output logic cancel_restore_valid_o,
+    // Tag of that binding - RENAME_TABLE
+    output logic [CVA6Cfg.TRANS_ID_BITS-1:0] cancel_restore_tag_o,
+
     // Issue pointer - RVFI
     output logic [ CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rvfi_issue_pointer_o,
     // Commit pointer - RVFI
@@ -97,9 +114,12 @@ module scoreboard #(
     logic issued;  // this bit indicates whether we issued this instruction e.g.: if it is valid
     logic cancelled;  // this instruction was cancelled (speculative scoreboard)
     logic is_rd_fpr_flag;  // redundant meta info, added for speed
+    logic prev_producer_valid;  // the rename-table binding this entry overwrote is in flight
+    logic [CVA6Cfg.TRANS_ID_BITS-1:0] prev_producer_tag;  // tag of that binding
     scoreboard_entry_t sbe;  // this is the score board entry we will send to ex
   } sb_mem_t;
   sb_mem_t [CVA6Cfg.NR_SB_ENTRIES-1:0] mem_q, mem_n;
+
   logic [CVA6Cfg.NR_SB_ENTRIES-1:0] still_issued;
 
   logic [CVA6Cfg.NrIssuePorts-1:0] issue_full;
@@ -115,6 +135,14 @@ module scoreboard #(
 
   logic [CVA6Cfg.NrCommitPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] commit_pointer_n, commit_pointer_q;
   logic [$clog2(CVA6Cfg.NrCommitPorts):0] num_commit;
+
+  // Rename table cancel fields
+  assign cancel_valid_o = CVA6Cfg.SpeculativeSb && bmiss && (after_flu_wb != issue_pointer[0]);
+  assign cancel_tag_o = after_flu_wb;
+  assign cancel_rd_o = mem_q[after_flu_wb].sbe.rd;
+  assign cancel_rd_is_fpr_o = mem_q[after_flu_wb].is_rd_fpr_flag;
+  assign cancel_restore_valid_o = mem_q[after_flu_wb].prev_producer_valid;
+  assign cancel_restore_tag_o = mem_q[after_flu_wb].prev_producer_tag;
 
   for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
     assign still_issued[i] = mem_q[i].issued & ~(CVA6Cfg.SpeculativeSb & mem_q[i].cancelled);
@@ -178,6 +206,8 @@ module scoreboard #(
             issued: 1'b1,
             cancelled: 1'b0,
             is_rd_fpr_flag: CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(decoded_instr_i[i].op),
+            prev_producer_valid: prev_producer_valid_i[i],
+            prev_producer_tag: prev_producer_tag_i[i],
             sbe: decoded_instr_i[i]
         };
       end

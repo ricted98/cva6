@@ -191,6 +191,27 @@ module issue_stage
   logic x_transaction_accepted_iro_sb, x_issue_writeback_iro_sb;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] x_id_iro_sb;
 
+  logic [CVA6Cfg.NrIssuePorts-1:0] rename_alloc_valid;
+  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_alloc_tag;
+  logic [CVA6Cfg.NrIssuePorts-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] rename_alloc_rd;
+  logic [CVA6Cfg.NrIssuePorts-1:0] rename_alloc_rd_is_fpr;
+  logic [CVA6Cfg.NrIssuePorts-1:0] rename_alloc_prev_producer_valid;
+  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_alloc_prev_producer_tag;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0][ariane_pkg::REG_ADDR_SIZE-1:0] rename_rs;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_is_fpr;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_valid;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_rs_producer_tag;
+  logic rename_cancel_valid;
+  logic [CVA6Cfg.TRANS_ID_BITS-1:0] rename_cancel_tag;
+  logic [ariane_pkg::REG_ADDR_SIZE-1:0] rename_cancel_rd;
+  logic rename_cancel_rd_is_fpr;
+  logic rename_cancel_prev_producer_valid;
+  logic [CVA6Cfg.TRANS_ID_BITS-1:0] rename_cancel_prev_producer_tag;
+  logic [CVA6Cfg.NrCommitPorts-1:0] rename_commit_valid;
+  logic [CVA6Cfg.NrCommitPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_commit_tag;
+  logic [CVA6Cfg.NrCommitPorts-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] rename_commit_rd;
+  logic [CVA6Cfg.NrCommitPorts-1:0] rename_commit_rd_is_fpr;
+
   // ---------------------------------------------------------
   // 2. Manage instructions in a scoreboard
   // ---------------------------------------------------------
@@ -230,8 +251,79 @@ module issue_stage
       .wt_valid_i,
       .x_we_i,
       .x_rd_i,
+      .prev_producer_valid_i   (rename_alloc_prev_producer_valid),
+      .prev_producer_tag_i     (rename_alloc_prev_producer_tag),
+      .cancel_valid_o          (rename_cancel_valid),
+      .cancel_tag_o            (rename_cancel_tag),
+      .cancel_rd_o             (rename_cancel_rd),
+      .cancel_rd_is_fpr_o      (rename_cancel_rd_is_fpr),
+      .cancel_restore_valid_o  (rename_cancel_prev_producer_valid),
+      .cancel_restore_tag_o    (rename_cancel_prev_producer_tag),
       .rvfi_issue_pointer_o,
       .rvfi_commit_pointer_o
+  );
+
+  // ---------------------------------------------------------
+  // 2b. Rename table: in-flight producer of each register
+  // ---------------------------------------------------------
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_rename_issue
+    assign rename_alloc_valid[i] = decoded_instr_valid_i[i] && decoded_instr_ack_o[i] &&
+        !flush_unissued_instr_i;
+    assign rename_alloc_tag[i] = issue_instr_sb_iro[i].trans_id;
+    assign rename_alloc_rd[i] = decoded_instr_i[i].rd;
+    assign rename_alloc_rd_is_fpr[i] = CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(
+        decoded_instr_i[i].op
+    );
+    assign rename_rs[i][0] = issue_instr_sb_iro[i].rs1;
+    assign rename_rs[i][1] = issue_instr_sb_iro[i].rs2;
+    assign rename_rs[i][2] = issue_instr_sb_iro[i].result[ariane_pkg::REG_ADDR_SIZE-1:0];
+    assign rename_rs_is_fpr[i][0] = CVA6Cfg.FpPresent && ariane_pkg::is_rs1_fpr(
+        issue_instr_sb_iro[i].op
+    );
+    assign rename_rs_is_fpr[i][1] = CVA6Cfg.FpPresent && ariane_pkg::is_rs2_fpr(
+        issue_instr_sb_iro[i].op
+    );
+    assign rename_rs_is_fpr[i][2] = CVA6Cfg.FpPresent && ariane_pkg::is_imm_fpr(
+        issue_instr_sb_iro[i].op
+    );
+  end
+
+  for (genvar i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin : gen_rename_commit
+    assign rename_commit_valid[i] = commit_ack_i[i] && !commit_drop_o[i];
+    assign rename_commit_tag[i] = commit_instr_o[i].trans_id;
+    assign rename_commit_rd[i] = commit_instr_o[i].rd;
+    assign rename_commit_rd_is_fpr[i] = CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(
+        commit_instr_o[i].op
+    );
+  end
+
+  rename_table #(
+      .CVA6Cfg(CVA6Cfg)
+  ) i_rename_table (
+      .clk_i,
+      .rst_ni,
+      .flush_i,
+      .alloc_valid_i               (rename_alloc_valid),
+      .alloc_tag_i                 (rename_alloc_tag),
+      .alloc_rd_i                  (rename_alloc_rd),
+      .alloc_rd_is_fpr_i           (rename_alloc_rd_is_fpr),
+      .alloc_prev_producer_valid_o (rename_alloc_prev_producer_valid),
+      .alloc_prev_producer_tag_o   (rename_alloc_prev_producer_tag),
+      .rs_i                        (rename_rs),
+      .rs_is_fpr_i                 (rename_rs_is_fpr),
+      .rs_producer_valid_o         (rename_rs_producer_valid),
+      .rs_producer_tag_o           (rename_rs_producer_tag),
+      .cancel_valid_i              (rename_cancel_valid),
+      .cancel_tag_i                (rename_cancel_tag),
+      .cancel_rd_i                 (rename_cancel_rd),
+      .cancel_rd_is_fpr_i          (rename_cancel_rd_is_fpr),
+      .cancel_prev_producer_valid_i(rename_cancel_prev_producer_valid),
+      .cancel_prev_producer_tag_i  (rename_cancel_prev_producer_tag),
+      .still_issued_i              (fwd.still_issued),
+      .commit_valid_i              (rename_commit_valid),
+      .commit_tag_i                (rename_commit_tag),
+      .commit_rd_i                 (rename_commit_rd),
+      .commit_rd_is_fpr_i          (rename_commit_rd_is_fpr)
   );
 
   // ---------------------------------------------------------
