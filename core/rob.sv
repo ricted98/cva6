@@ -10,9 +10,11 @@
 //
 // Author: Florian Zaruba, ETH Zurich
 // Date: 08.04.2017
-// Description: Reorder buffer - keeps track of all decoded, issued and committed instructions
+// Description: Reorder buffer - holds every instruction from allocation to commit, in
+//              program order: its state, the rename-table binding it overwrote, the
+//              instruction fields the commit stage needs, and its result and exception.
 
-`include "utils_macros.svh"
+`include "common_cells/assertions.svh"
 
 module rob #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
@@ -27,11 +29,11 @@ module rob #(
     input  logic                                          clk_i,
     // Asynchronous reset active low - SUBSYSTEM
     input  logic                                          rst_ni,
-    // Is scoreboard full - PERF_COUNTERS
+    // Every entry is allocated - PERF_COUNTERS
     output logic                                          sb_full_o,
     // Prevent from issuing - CONTROLLER
     input  logic                                          flush_unissued_instr_i,
-    // Flush whole scoreboard - CONTROLLER
+    // Flush every entry - CONTROLLER
     input  logic                                          flush_i,
     // Writeback Handling of CVXIF
     // CVXIF trasaction accepted - ISSUE_READ_OPERANDS
@@ -40,7 +42,6 @@ module rob #(
     input  logic                                          x_issue_writeback_i,
     // CVXIF ID - ISSUE_READ_OPERANDS
     input  logic              [CVA6Cfg.TRANS_ID_BITS-1:0] x_id_i,
-    // advertise instruction to commit stage, if commit_ack_i is asserted advance the commit pointer
     // Instructions to commit - COMMIT_STAGE
     output scoreboard_entry_t [CVA6Cfg.NrCommitPorts-1:0] commit_instr_o,
     // Instruction is cancelled - COMMIT_STAGE
@@ -48,8 +49,6 @@ module rob #(
     // Commit acknowledge - COMMIT_STAGE
     input  logic              [CVA6Cfg.NrCommitPorts-1:0] commit_ack_i,
 
-    // instruction to put on top of scoreboard e.g.: top pointer
-    // we can always put this instruction to the top unless we signal with asserted full_o
     // Handshake's data with decode stage - ID_STAGE
     input  scoreboard_entry_t [CVA6Cfg.NrIssuePorts-1:0]       decoded_instr_i,
     // instruction value - ID_STAGE
@@ -59,7 +58,6 @@ module rob #(
     // Handshake's acknowledge with decode stage - ID_STAGE
     output logic              [CVA6Cfg.NrIssuePorts-1:0]       decoded_instr_ack_o,
 
-    // instruction to issue logic, if issue_instr_valid and issue_ready is asserted, advance the issue pointer
     // Entry about the instruction to issue - ISSUE_READ_OPERANDS
     output scoreboard_entry_t [CVA6Cfg.NrIssuePorts-1:0]       issue_instr_o,
     // Instruction to issue - ISSUE_READ_OPERANDS
@@ -109,290 +107,393 @@ module rob #(
     output logic [CVA6Cfg.NrCommitPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rvfi_commit_pointer_o
 );
 
-  // this is the FIFO struct of the issue queue
+  localparam int unsigned NumEntries = CVA6Cfg.NR_SB_ENTRIES;
+  localparam int unsigned TagBits = CVA6Cfg.TRANS_ID_BITS;
+  localparam int unsigned RegAddrBits = ariane_pkg::REG_ADDR_SIZE;
+
+  // Lifetime of an entry
   typedef struct packed {
-    logic issued;  // this bit indicates whether we issued this instruction e.g.: if it is valid
-    logic cancelled;  // this instruction was cancelled (speculative scoreboard)
-    logic is_rd_fpr_flag;  // redundant meta info, added for speed
-    logic prev_producer_valid;  // the rename-table binding this entry overwrote is in flight
-    logic [CVA6Cfg.TRANS_ID_BITS-1:0] prev_producer_tag;  // tag of that binding
-    scoreboard_entry_t sbe;  // this is the score board entry we will send to ex
-  } sb_mem_t;
-  sb_mem_t [CVA6Cfg.NR_SB_ENTRIES-1:0] mem_q, mem_n;
+    logic allocated;  // holds an instruction, from allocation to commit or flush
+    logic cancelled;  // squashed by a mispredict, dropped at commit
+    logic completed;  // result and exception written, ready to commit
+  } rob_state_t;
 
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0] still_issued;
+  // Rename-table binding the entry overwrote, restored when it is cancelled
+  typedef struct packed {
+    logic               rd_is_fpr;
+    logic               prev_producer_valid;
+    logic [TagBits-1:0] prev_producer_tag;
+  } rob_rename_t;
 
-  logic [CVA6Cfg.NrIssuePorts-1:0] issue_full;
-  logic [1:0][CVA6Cfg.NR_SB_ENTRIES/2-1:0] issued_instrs_even_odd;
+  // Instruction, written at allocation
+  typedef struct packed {
+    logic [CVA6Cfg.VLEN-1:0]                pc;
+    ariane_pkg::fu_t                        fu;
+    ariane_pkg::fu_op                       op;
+    logic [RegAddrBits-1:0]                 rs1;
+    logic [RegAddrBits-1:0]                 rs2;
+    logic [RegAddrBits-1:0]                 rd;                        // CV-X-IF rewrites it
+    logic [CVA6Cfg.VLEN-1:0]                predict_address;           // debug: resolved target
+    logic [CVA6Cfg.INSTR_FRAGSIZE_BITS-1:0] fragsize_m1;
+    logic                                   is_macro_instr;
+    logic                                   is_last_macro_instr;
+    logic                                   is_double_rd_macro_instr;
+  } rob_instr_t;
 
-  logic bmiss;
-  logic [CVA6Cfg.TRANS_ID_BITS-1:0] after_flu_wb;
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0] speculative_instrs;
+  typedef struct packed {
+    rob_state_t              state;
+    rob_rename_t             rename;
+    rob_instr_t              instr;
+    logic [CVA6Cfg.XLEN-1:0] result;  // written by the result bus only
+    exception_t              ex;      // from decode, then from the result bus
+  } rob_entry_t;
 
-  logic [CVA6Cfg.NrIssuePorts-1:0] num_issue;
-  logic [CVA6Cfg.TRANS_ID_BITS-1:0] issue_pointer_n, issue_pointer_q;
-  logic [CVA6Cfg.NrIssuePorts:0][CVA6Cfg.TRANS_ID_BITS-1:0] issue_pointer;
+  rob_entry_t [NumEntries-1:0] entry_d, entry_q;
 
-  logic [CVA6Cfg.NrCommitPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] commit_pointer_n, commit_pointer_q;
+  logic [          NumEntries-1:0]                   still_issued;
+  logic [CVA6Cfg.NrIssuePorts-1:0]                   issue_full;
+  logic [                     1:0][NumEntries/2-1:0] allocated_by_parity;
+  logic [CVA6Cfg.NrIssuePorts-1:0]                   allocate;
+  logic                                              bmiss;
+  logic [             TagBits-1:0]                   after_flu_wb;
+  logic [CVA6Cfg.NrIssuePorts-1:0]                   num_issue;
+  logic [TagBits-1:0] issue_pointer_d, issue_pointer_q;
+  logic [CVA6Cfg.NrIssuePorts:0][TagBits-1:0] issue_pointer;
+  logic [CVA6Cfg.NrCommitPorts-1:0][TagBits-1:0] commit_pointer_d, commit_pointer_q;
   logic [$clog2(CVA6Cfg.NrCommitPorts):0] num_commit;
+  writeback_t [CVA6Cfg.NrWbPorts-1:0]    wb;
 
-  // Rename table cancel fields
+  // Entry as the commit stage and the forwarding logic see it
+  function automatic scoreboard_entry_t to_scoreboard_entry(rob_entry_t entry,
+                                                            logic [TagBits-1:0] tag);
+    scoreboard_entry_t instr;
+    instr                          = '0;
+    instr.pc                       = entry.instr.pc;
+    instr.trans_id                 = tag;
+    instr.fu                       = entry.instr.fu;
+    instr.op                       = entry.instr.op;
+    instr.rs1                      = entry.instr.rs1;
+    instr.rs2                      = entry.instr.rs2;
+    instr.rd                       = entry.instr.rd;
+    instr.result                   = entry.result;
+    instr.valid                    = entry.state.completed;
+    instr.ex                       = entry.ex;
+    instr.bp.predict_address       = entry.instr.predict_address;
+    instr.fragsize_m1              = entry.instr.fragsize_m1;
+    instr.is_macro_instr           = entry.instr.is_macro_instr;
+    instr.is_last_macro_instr      = entry.instr.is_last_macro_instr;
+    instr.is_double_rd_macro_instr = entry.instr.is_double_rd_macro_instr;
+    return instr;
+  endfunction
+
+  ////////////////////
+  // Rename support //
+  ////////////////////
+
   assign cancel_valid_o = CVA6Cfg.SpeculativeSb && bmiss && (after_flu_wb != issue_pointer[0]);
   assign cancel_tag_o = after_flu_wb;
-  assign cancel_rd_o = mem_q[after_flu_wb].sbe.rd;
-  assign cancel_rd_is_fpr_o = mem_q[after_flu_wb].is_rd_fpr_flag;
-  assign cancel_restore_valid_o = mem_q[after_flu_wb].prev_producer_valid;
-  assign cancel_restore_tag_o = mem_q[after_flu_wb].prev_producer_tag;
+  assign cancel_rd_o = entry_q[after_flu_wb].instr.rd;
+  assign cancel_rd_is_fpr_o = entry_q[after_flu_wb].rename.rd_is_fpr;
+  assign cancel_restore_valid_o = entry_q[after_flu_wb].rename.prev_producer_valid;
+  assign cancel_restore_tag_o = entry_q[after_flu_wb].rename.prev_producer_tag;
 
-  for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-    assign still_issued[i] = mem_q[i].issued & ~(CVA6Cfg.SpeculativeSb & mem_q[i].cancelled);
+  ///////////////
+  // Occupancy //
+  ///////////////
+
+  for (genvar i = 0; i < NumEntries; i++) begin : gen_entry_status
+    assign still_issued[i] = entry_q[i].state.allocated &&
+        !(CVA6Cfg.SpeculativeSb && entry_q[i].state.cancelled);
+    assign allocated_by_parity[i%2][i/2] = entry_q[i].state.allocated;
   end
 
-  for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-    assign issued_instrs_even_odd[i%2][i/2] = mem_q[i].issued;
-  end
-
-  // the issue queue is full don't issue any new instructions
-  assign issue_full[0] = &issued_instrs_even_odd[0] && &issued_instrs_even_odd[1];
-  if (CVA6Cfg.SuperscalarEn) begin : assign_issue_full
-    // Need two slots available to issue two instructions.
-    // They are next to each other so one must be even and one odd
-    assign issue_full[1] = &issued_instrs_even_odd[0] || &issued_instrs_even_odd[1];
+  // Full when no entry is free; two issue slots need a free even and a free odd entry
+  assign issue_full[0] = (&allocated_by_parity[0]) && (&allocated_by_parity[1]);
+  if (CVA6Cfg.SuperscalarEn) begin : gen_issue_full_second
+    assign issue_full[1] = (&allocated_by_parity[0]) || (&allocated_by_parity[1]);
   end
 
   assign sb_full_o = issue_full[0];
 
-  // output commit instruction directly
+  ////////////////////
+  // Issue / commit //
+  ////////////////////
+
   always_comb begin : commit_ports
     for (int unsigned i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
-      commit_instr_o[i] = mem_q[commit_pointer_q[i]].sbe;
-      commit_instr_o[i].trans_id = commit_pointer_q[i];
-      commit_drop_o[i] = mem_q[commit_pointer_q[i]].cancelled;
+      commit_instr_o[i] = to_scoreboard_entry(entry_q[commit_pointer_q[i]], commit_pointer_q[i]);
+      commit_drop_o[i]  = entry_q[commit_pointer_q[i]].state.cancelled;
     end
   end
 
   assign issue_pointer[0] = issue_pointer_q;
-  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-    assign issue_pointer[i+1] = issue_pointer[i] + 'd1;
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_issue_pointer
+    assign issue_pointer[i+1] = issue_pointer[i] + 1'b1;
   end
 
-  // an instruction is ready for issue if we have place in the issue FIFO and the decoder says it is valid
-  always_comb begin
+  always_comb begin : issue_ports
     issue_instr_o = decoded_instr_i;
     orig_instr_o  = orig_instr_i;
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-      // make sure we assign the correct trans ID
       issue_instr_o[i].trans_id = issue_pointer[i];
-
-      issue_instr_valid_o[i]    = decoded_instr_valid_i[i] & ~issue_full[i];
-      decoded_instr_ack_o[i]    = issue_ack_i[i] & ~issue_full[i];
+      issue_instr_valid_o[i]    = decoded_instr_valid_i[i] && !issue_full[i];
+      decoded_instr_ack_o[i]    = issue_ack_i[i] && !issue_full[i];
     end
   end
 
-  // maintain a FIFO with issued instructions
-  // keep track of all issued instructions
-  always_comb begin : issue_fifo
-    // default assignment
-    mem_n     = mem_q;
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_allocate
+    assign allocate[i] = decoded_instr_valid_i[i] && decoded_instr_ack_o[i] &&
+        !flush_unissued_instr_i;
+  end
+
+  /////////////
+  // Entries //
+  /////////////
+
+  always_comb begin : entry_comb
+    entry_d   = entry_q;
     num_issue = '0;
 
-    // if we got an acknowledge from the issue stage, put this scoreboard entry in the queue
+    // Allocation
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-      if (decoded_instr_valid_i[i] && decoded_instr_ack_o[i] && !flush_unissued_instr_i) begin
-        // the decoded instruction we put in there is valid (1st bit)
-        // increase the issue counter and advance issue pointer
-        num_issue += 'd1;
-        mem_n[issue_pointer[i]] = '{
-            issued: 1'b1,
+      if (allocate[i]) begin
+        num_issue += 1'b1;
+        entry_d[issue_pointer[i]].state = '{
+            allocated: 1'b1,
             cancelled: 1'b0,
-            is_rd_fpr_flag: CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(decoded_instr_i[i].op),
-            prev_producer_valid: prev_producer_valid_i[i],
-            prev_producer_tag: prev_producer_tag_i[i],
-            sbe: decoded_instr_i[i]
+            completed: decoded_instr_i[i].valid
         };
+        entry_d[issue_pointer[i]].rename = '{
+            rd_is_fpr: CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(decoded_instr_i[i].op),
+            prev_producer_valid: prev_producer_valid_i[i],
+            prev_producer_tag: prev_producer_tag_i[i]
+        };
+        entry_d[issue_pointer[i]].instr = '{
+            pc: decoded_instr_i[i].pc,
+            fu: decoded_instr_i[i].fu,
+            op: decoded_instr_i[i].op,
+            rs1: decoded_instr_i[i].rs1,
+            rs2: decoded_instr_i[i].rs2,
+            rd: decoded_instr_i[i].rd,
+            predict_address: CVA6Cfg.DebugEn ? decoded_instr_i[i].bp.predict_address : '0,
+            fragsize_m1: decoded_instr_i[i].fragsize_m1,
+            is_macro_instr: CVA6Cfg.RVZCMP && decoded_instr_i[i].is_macro_instr,
+            is_last_macro_instr: CVA6Cfg.RVZCMP && decoded_instr_i[i].is_last_macro_instr,
+            is_double_rd_macro_instr: CVA6Cfg.RVZCMP && decoded_instr_i[i].is_double_rd_macro_instr
+        };
+        entry_d[issue_pointer[i]].ex = decoded_instr_i[i].ex;
       end
     end
 
-    // ------------
-    // FU NONE
-    // ------------
-    for (int unsigned i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-      // The FU is NONE -> this instruction is valid immediately
-      if (mem_q[i].sbe.fu == ariane_pkg::NONE && mem_q[i].issued) mem_n[i].sbe.valid = 1'b1;
-      // A cancelled first Zcmp micro-op is only marked valid by its last one,
-      // which the branch miss kept from issuing: mark it valid so that the
-      // commit stage drops it.
-      if (CVA6Cfg.SpeculativeSb && CVA6Cfg.RVZCMP && mem_q[i].issued && mem_q[i].cancelled &&
-          mem_q[i].sbe.is_macro_instr && !mem_q[i].sbe.is_last_macro_instr)
-        mem_n[i].sbe.valid = 1'b1;
+    // Completion without a result
+    for (int unsigned i = 0; i < NumEntries; i++) begin
+      if ((entry_q[i].instr.fu == ariane_pkg::NONE) && entry_q[i].state.allocated) begin
+        entry_d[i].state.completed = 1'b1;
+      end
+      // A cancelled first Zcmp micro-op is only completed by its last one, which the branch
+      // miss kept from issuing: complete it so that the commit stage drops it
+      if (CVA6Cfg.SpeculativeSb && CVA6Cfg.RVZCMP && entry_q[i].state.allocated &&
+          entry_q[i].state.cancelled && entry_q[i].instr.is_macro_instr &&
+          !entry_q[i].instr.is_last_macro_instr) begin
+        entry_d[i].state.completed = 1'b1;
+      end
     end
 
-    // ------------
-    // Write Back
-    // ------------
+    // Write-back
     for (int unsigned i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
-      // check if this instruction was issued (e.g.: it could happen after a flush that there is still
-      // something in the pipeline e.g. an incomplete memory operation)
-      if (wt_valid_i[i] && mem_q[trans_id_i[i]].issued) begin
-        if (CVA6Cfg.RVZCMP && mem_q[trans_id_i[i]].sbe.is_double_rd_macro_instr && mem_q[trans_id_i[i]].sbe.is_macro_instr) begin
-          if (mem_q[trans_id_i[i]].sbe.is_last_macro_instr) begin
-            mem_n[trans_id_i[i]].sbe.valid = 1'b1;
-            // The first micro-op is the entry just before this one, wrapping
-            // from entry 0 to the last one.
-            mem_n[CVA6Cfg.TRANS_ID_BITS'(trans_id_i[i]-1'b1)].sbe.valid = 1'b1;
+      // Results of flushed instructions still in a unit are dropped
+      if (wt_valid_i[i] && entry_q[trans_id_i[i]].state.allocated) begin
+        if (CVA6Cfg.RVZCMP && entry_q[trans_id_i[i]].instr.is_double_rd_macro_instr &&
+            entry_q[trans_id_i[i]].instr.is_macro_instr) begin
+          // The last micro-op completes both; the first one, just before it, waits for it
+          if (entry_q[trans_id_i[i]].instr.is_last_macro_instr) begin
+            entry_d[trans_id_i[i]].state.completed = 1'b1;
+            entry_d[TagBits'(trans_id_i[i]-1'b1)].state.completed = 1'b1;
           end
-          // The first micro-op waits for the last one, which marks both
-          // valid: it is left as is, as the last one may have written back
-          // in this same cycle on another port.
         end else begin
-          mem_n[trans_id_i[i]].sbe.valid = 1'b1;
+          entry_d[trans_id_i[i]].state.completed = 1'b1;
         end
-        mem_n[trans_id_i[i]].sbe.result = wbdata_i[i];
-        // save the target address of a branch (needed for debug in commit stage)
+        entry_d[trans_id_i[i]].result = wbdata_i[i];
         if (CVA6Cfg.DebugEn) begin
-          mem_n[trans_id_i[i]].sbe.bp.predict_address = resolved_branch_i.target_address;
+          entry_d[trans_id_i[i]].instr.predict_address = resolved_branch_i.target_address;
         end
-        if (mem_n[trans_id_i[i]].sbe.fu == ariane_pkg::CVXIF) begin
-          if (x_we_i) mem_n[trans_id_i[i]].sbe.rd = x_rd_i;
-          else mem_n[trans_id_i[i]].sbe.rd = 5'b0;
+        if (entry_d[trans_id_i[i]].instr.fu == ariane_pkg::CVXIF) begin
+          entry_d[trans_id_i[i]].instr.rd = x_we_i ? x_rd_i : '0;
         end
-        // write the exception back if it is valid, or if it is a load data trigger
-        // break (timing set, valid clear), which lands on the next instruction
-        if (ex_i[i].valid || ex_i[i].timing) mem_n[trans_id_i[i]].sbe.ex = ex_i[i];
-        // write the fflags back from the FPU (exception valid is never set), leave tval intact
-        else if(CVA6Cfg.FpPresent && (mem_q[trans_id_i[i]].sbe.fu == ariane_pkg::FPU || mem_q[trans_id_i[i]].sbe.fu == ariane_pkg::FPU_VEC)) begin
-          mem_n[trans_id_i[i]].sbe.ex.cause = ex_i[i].cause;
+        // An exception, or a load data trigger break (timing set, valid clear) that lands on
+        // the next instruction
+        if (ex_i[i].valid || ex_i[i].timing) begin
+          entry_d[trans_id_i[i]].ex = ex_i[i];
+        end else if (CVA6Cfg.FpPresent &&
+                     ((entry_q[trans_id_i[i]].instr.fu == ariane_pkg::FPU) ||
+                      (entry_q[trans_id_i[i]].instr.fu == ariane_pkg::FPU_VEC))) begin
+          // The FPU writes its flags in the cause, never a valid exception
+          entry_d[trans_id_i[i]].ex.cause = ex_i[i].cause;
         end
       end
     end
 
-    // ------------
     // Cancel
-    // ------------
-    if (CVA6Cfg.SpeculativeSb) begin
-      if (bmiss) begin
-        if (after_flu_wb != issue_pointer[0]) begin
-          mem_n[after_flu_wb].cancelled = 1'b1;
-          // Cancelled MULT instructions are aborted in ex_stage and never write back. Let the commit stage drop them now.
-          if (mem_q[after_flu_wb].sbe.fu == ariane_pkg::MULT) mem_n[after_flu_wb].sbe.valid = 1'b1;
-        end
+    if (cancel_valid_o) begin
+      entry_d[after_flu_wb].state.cancelled = 1'b1;
+      // A cancelled multiplication is aborted and never writes back: complete it for the drop
+      if (entry_q[after_flu_wb].instr.fu == ariane_pkg::MULT) begin
+        entry_d[after_flu_wb].state.completed = 1'b1;
       end
     end
 
-    // ------------
-    // Commit Port
-    // ------------
-    // we've got an acknowledge from commit
-    for (int i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
+    // Commit
+    for (int unsigned i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
       if (commit_ack_i[i]) begin
-        // this instruction is no longer in issue e.g.: it is considered finished
-        mem_n[commit_pointer_q[i]].issued    = 1'b0;
-        mem_n[commit_pointer_q[i]].cancelled = 1'b0;
-        mem_n[commit_pointer_q[i]].sbe.valid = 1'b0;
+        entry_d[commit_pointer_q[i]].state = '0;
       end
     end
 
-    // ------
     // Flush
-    // ------
     if (flush_i) begin
-      for (int unsigned i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-        // set all valid flags for all entries to zero
-        mem_n[i].issued       = 1'b0;
-        mem_n[i].cancelled    = 1'b0;
-        mem_n[i].sbe.valid    = 1'b0;
-        mem_n[i].sbe.ex.valid = 1'b0;
+      for (int unsigned i = 0; i < NumEntries; i++) begin
+        entry_d[i].state    = '0;
+        entry_d[i].ex.valid = 1'b0;
       end
+    end
+
+    // CV-X-IF: an accepted instruction without write-back has no destination
+    if (CVA6Cfg.CvxifEn && x_transaction_accepted_i && !x_issue_writeback_i) begin
+      entry_d[x_id_i].instr.rd = '0;
     end
   end
 
-  assign bmiss = resolved_branch_i.is_mispredict;
-  assign after_flu_wb = trans_id_i[ariane_pkg::FLU_WB] + 'd1;
+  //////////////
+  // Pointers //
+  //////////////
 
-  // FIFO counter updates
-  if (CVA6Cfg.NrCommitPorts == 2) begin : gen_commit_ports
+  assign bmiss = resolved_branch_i.is_mispredict;
+  assign after_flu_wb = trans_id_i[ariane_pkg::FLU_WB] + 1'b1;
+
+  if (CVA6Cfg.NrCommitPorts == 2) begin : gen_num_commit_two
     assign num_commit = commit_ack_i[1] + commit_ack_i[0];
-  end else begin : gen_one_commit_port
+  end else begin : gen_num_commit_one
     assign num_commit = commit_ack_i[0];
   end
 
-  assign commit_pointer_n[0] = (flush_i) ? '0 : commit_pointer_q[0] + CVA6Cfg.TRANS_ID_BITS'(num_commit);
-
-  always_comb begin : assign_issue_pointer_n
-    issue_pointer_n = issue_pointer[num_issue];
-    if (flush_i) issue_pointer_n = '0;
+  assign commit_pointer_d[0] = flush_i ? '0 : commit_pointer_q[0] + TagBits'(num_commit);
+  for (genvar k = 1; k < CVA6Cfg.NrCommitPorts; k++) begin : gen_commit_pointer
+    assign commit_pointer_d[k] = flush_i ? '0 : commit_pointer_d[0] + TagBits'(k);
   end
 
-  // precompute offsets for commit slots
-  for (genvar k = 1; k < CVA6Cfg.NrCommitPorts; k++) begin : gen_cnt_incr
-    assign commit_pointer_n[k] = (flush_i) ? '0 : commit_pointer_n[0] + unsigned'(k);
-  end
+  assign issue_pointer_d = flush_i ? '0 : issue_pointer[num_issue];
 
-  // Forwarding logic
-  writeback_t [CVA6Cfg.NrWbPorts-1:0] wb;
-  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
-    assign wb[i].valid = wt_valid_i[i];
-    assign wb[i].data = wbdata_i[i];
+  ////////////////
+  // Forwarding //
+  ////////////////
+
+  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_forward_writeback
+    assign wb[i].valid    = wt_valid_i[i];
+    assign wb[i].data     = wbdata_i[i];
     assign wb[i].ex_valid = ex_i[i].valid;
     assign wb[i].trans_id = trans_id_i[i];
   end
 
-  assign fwd_o.still_issued = still_issued;
+  assign fwd_o.still_issued  = still_issued;
   assign fwd_o.issue_pointer = issue_pointer[0];
-  assign fwd_o.wb = wb;
-  for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-    assign fwd_o.sbe[i] = mem_q[i].sbe;
+  assign fwd_o.wb            = wb;
+  for (genvar i = 0; i < NumEntries; i++) begin : gen_forward_entry
+    assign fwd_o.sbe[i] = to_scoreboard_entry(entry_q[i], TagBits'(i));
   end
 
-  // sequential process
+  ///////////////
+  // Registers //
+  ///////////////
+
   always_ff @(posedge clk_i or negedge rst_ni) begin : regs
     if (!rst_ni) begin
-      mem_q            <= '{default: sb_mem_t'(0)};
+      entry_q          <= '0;
       commit_pointer_q <= '0;
       issue_pointer_q  <= '0;
     end else begin
-      issue_pointer_q <= issue_pointer_n;
-      mem_q <= mem_n;
-      mem_q[x_id_i].sbe.rd <= (x_transaction_accepted_i && ~x_issue_writeback_i) ? 5'b0 : mem_n[x_id_i].sbe.rd;
-      commit_pointer_q <= commit_pointer_n;
+      entry_q          <= entry_d;
+      commit_pointer_q <= commit_pointer_d;
+      issue_pointer_q  <= issue_pointer_d;
     end
   end
 
-  //RVFI
   assign rvfi_issue_pointer_o  = issue_pointer[CVA6Cfg.NrIssuePorts-1:0];
   assign rvfi_commit_pointer_o = commit_pointer_q;
 
-  //pragma translate_off
-  initial begin
-    assert (CVA6Cfg.NR_SB_ENTRIES == 2 ** CVA6Cfg.TRANS_ID_BITS)
-    else `ASSERT_FATAL("Scoreboard size needs to be a power of two.");
-  end
-  // assert that we never acknowledge a commit if the instruction is not valid
-  assert property (
-    @(posedge clk_i) disable iff (!rst_ni) commit_ack_i[0] |-> commit_instr_o[0].valid)
-  else `ASSERT_FATAL("Commit acknowledged but instruction is not valid");
-  if (CVA6Cfg.NrCommitPorts == 2) begin : gen_two_commit_ports
-    assert property (
-        @(posedge clk_i) disable iff (!rst_ni) commit_ack_i[1] |-> commit_instr_o[1].valid)
-    else `ASSERT_FATAL("Commit acknowledged but instruction is not valid");
-  end
-  // assert that we never give an issue ack signal if the instruction is not valid
-  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-    assert property (
-      @(posedge clk_i) disable iff (!rst_ni) issue_ack_i[i] |-> issue_instr_valid_o[i])
-    else `ASSERT_FATAL("Issue acknowledged but instruction is not valid");
+  ////////////////
+  // Assertions //
+  ////////////////
+
+  // issue_instr_o and orig_instr_o pass decode through: wrong-path fetches of uninitialized
+  // memory make them X, so they have no known-value assertion
+  `ASSERT_KNOWN(SbFullKnown_A, sb_full_o)
+  `ASSERT_KNOWN(CommitDropKnown_A, commit_drop_o)
+  `ASSERT_KNOWN(DecodedAckKnown_A, decoded_instr_ack_o)
+  `ASSERT_KNOWN(IssueValidKnown_A, issue_instr_valid_o)
+  `ASSERT_KNOWN(StillIssuedKnown_A, fwd_o.still_issued)
+  `ASSERT_KNOWN(IssuePointerKnown_A, fwd_o.issue_pointer)
+  `ASSERT_KNOWN(CancelValidKnown_A, cancel_valid_o)
+  `ASSERT_KNOWN(RvfiIssuePointerKnown_A, rvfi_issue_pointer_o)
+  `ASSERT_KNOWN(RvfiCommitPointerKnown_A, rvfi_commit_pointer_o)
+  `ASSERT(CancelKnown_A, cancel_valid_o |-> !$isunknown
+                         ({cancel_tag_o, cancel_rd_o, cancel_rd_is_fpr_o, cancel_restore_valid_o,
+                           cancel_restore_tag_o}), clk_i, !rst_ni)
+
+  // Results and exception details carry load data and addresses, which are X when a load reads
+  // uninitialized memory: only the control fields of the entries and write-backs are checked
+  for (genvar i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin : gen_assert_commit_known
+    `ASSERT_KNOWN(CommitInstrKnown_A, {
+                  commit_instr_o[i].pc,
+                  commit_instr_o[i].trans_id,
+                  commit_instr_o[i].fu,
+                  commit_instr_o[i].op,
+                  commit_instr_o[i].rd,
+                  commit_instr_o[i].valid,
+                  commit_instr_o[i].ex.valid
+                  })
   end
 
-  // there should never be more than one instruction writing the same destination register (except x0)
-  // check that no functional unit is retiring with the same transaction id
-  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
-    for (genvar j = 0; j < CVA6Cfg.NrWbPorts; j++) begin
-      assert property (
-        @(posedge clk_i) disable iff (!rst_ni) wt_valid_i[i] && wt_valid_i[j] && (i != j) |-> (trans_id_i[i] != trans_id_i[j]))
-      else
-        `ASSERT_FATAL(
-            "Two or more functional units are retiring instructions with the same transaction id!");
+  for (genvar i = 0; i < NumEntries; i++) begin : gen_assert_forward_known
+    `ASSERT_KNOWN(
+        ForwardEntryKnown_A, {
+        fwd_o.sbe[i].fu, fwd_o.sbe[i].op, fwd_o.sbe[i].rd, fwd_o.sbe[i].valid, fwd_o.sbe[i].ex.valid
+        })
+  end
+
+  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_assert_wb_known
+    `ASSERT(ForwardWritebackKnown_A,
+            fwd_o.wb[i].valid |-> !$isunknown({fwd_o.wb[i].trans_id, fwd_o.wb[i].ex_valid}), clk_i,
+            !rst_ni)
+  end
+
+  `ASSERT_INIT(NumEntriesPow2_A, NumEntries == 2 ** TagBits,
+               "[rob] the number of entries must be a power of two")
+
+  for (genvar i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin : gen_assert_commit
+    `ASSERT(CommitCompleted_A, commit_ack_i[i] |-> commit_instr_o[i].valid, clk_i, !rst_ni,
+            "[rob] commit acknowledged but the instruction is not completed")
+  end
+
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_assert_issue
+    `ASSERT(IssueAckValid_A, issue_ack_i[i] |-> issue_instr_valid_o[i], clk_i, !rst_ni,
+            "[rob] issue acknowledged but the instruction is not valid")
+  end
+
+  // No two units write back the same entry in one cycle
+  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_assert_wb
+    for (genvar j = i + 1; j < CVA6Cfg.NrWbPorts; j++) begin : gen_assert_wb_pair
+      `ASSERT(UniqueWritebackTag_A,
+              wt_valid_i[i] && wt_valid_i[j] |-> trans_id_i[i] != trans_id_i[j], clk_i, !rst_ni,
+              "[rob] two units write back the same entry")
     end
   end
-  //pragma translate_on
+
+  // An entry completed without a result writes no register
+  for (genvar i = 0; i < NumEntries; i++) begin : gen_assert_entry
+    `ASSERT(NoResultNoDestination_A,
+            entry_q[i].state.allocated && (entry_q[i].instr.fu == ariane_pkg::NONE) |->
+                (entry_q[i].instr.rd == '0) || entry_q[i].ex.valid,
+            clk_i, !rst_ni, "[rob] an entry without a unit has a destination register")
+  end
+
 endmodule
