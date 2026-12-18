@@ -13,6 +13,7 @@
 // Description: Issue stage dispatches instructions to the FUs and keeps track of them
 //              in a scoreboard like data-structure.
 
+`include "common_cells/assertions.svh"
 
 module issue_stage
   import ariane_pkg::*;
@@ -176,10 +177,11 @@ module issue_stage
   // ---------------------------------------------------
   typedef logic [(CVA6Cfg.NrRgprPorts == 3 ? CVA6Cfg.XLEN : CVA6Cfg.FLen)-1:0] rs3_len_t;
   typedef struct packed {
-    logic [CVA6Cfg.NR_SB_ENTRIES-1:0] still_issued;
-    logic [CVA6Cfg.TRANS_ID_BITS-1:0] issue_pointer;
-    writeback_t [CVA6Cfg.NrWbPorts-1:0] wb;
-    scoreboard_entry_t [CVA6Cfg.NR_SB_ENTRIES-1:0] sbe;
+    logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   still_issued;
+    writeback_t [CVA6Cfg.NrWbPorts-1:0]                 wb;
+    logic [CVA6Cfg.NR_SB_ENTRIES-1:0][CVA6Cfg.XLEN-1:0] result;
+    logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   result_valid;
+    logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   is_csr;
   } forwarding_t;
 
   forwarding_t                                        fwd;
@@ -405,5 +407,62 @@ module issue_stage
       .dcls_common_regfile_data_i,
       .dcls_common_regfile_ctrl_o
   );
+
+`ifdef INC_ASSERT
+  // The rename table agrees with a raw_checker search of the ROB, and binds in-flight entries
+  // only
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] reference_rd_list;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                reference_rd_is_fpr;
+
+  for (genvar k = 0; k < CVA6Cfg.NR_SB_ENTRIES; k++) begin : gen_reference_rd
+    assign reference_rd_list[k]   = i_rob.entry_q[k].instr.rd;
+    assign reference_rd_is_fpr[k] = i_rob.entry_q[k].rename.rd_is_fpr;
+  end
+
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_rename_lockstep
+    for (genvar j = 0; j < 3; j++) begin : gen_operand
+      logic                             table_valid;
+      logic [CVA6Cfg.TRANS_ID_BITS-1:0] table_tag;
+      logic                             reference_valid;
+      logic [CVA6Cfg.TRANS_ID_BITS-1:0] reference_tag;
+
+      assign table_valid = rename_rs_producer_valid[i][j];
+      assign table_tag   = rename_rs_producer_tag[i][j];
+
+      raw_checker #(
+          .CVA6Cfg(CVA6Cfg)
+      ) i_reference_raw_checker (
+          .clk_i          (clk_i),
+          .rst_ni         (rst_ni),
+          .rs_i           (rename_rs[i][j]),
+          .rs_fpr_i       (rename_rs_is_fpr[i][j]),
+          .rd_i           (reference_rd_list),
+          .rd_fpr_i       (reference_rd_is_fpr),
+          .still_issued_i (fwd.still_issued),
+          .issue_pointer_i(i_rob.issue_pointer_q),
+          .idx_o          (reference_tag),
+          .valid_o        (reference_valid)
+      );
+
+      `ASSERT(RenameLockstep_A,
+              issue_instr_valid_sb_iro[i] |-> (table_valid == reference_valid) &&
+                  (!reference_valid || (table_tag == reference_tag)),
+              clk_i, !rst_ni, $sformatf(
+              "[rename_table] slot %0d rs%0d: table {%0b,%0d} raw_checker {%0b,%0d}",
+              i,
+              j + 1,
+              table_valid,
+              table_tag,
+              reference_valid,
+              reference_tag
+              ))
+
+      `ASSERT(
+          RenameInFlight_A, table_valid |-> fwd.still_issued[table_tag], clk_i, !rst_ni, $sformatf(
+          "[rename_table] slot %0d rs%0d: binding to entry %0d, not in flight", i, j + 1, table_tag
+          ))
+    end
+  end
+`endif
 
 endmodule

@@ -394,11 +394,12 @@ module rob #(
     assign wb[i].trans_id = trans_id_i[i];
   end
 
-  assign fwd_o.still_issued  = still_issued;
-  assign fwd_o.issue_pointer = issue_pointer[0];
-  assign fwd_o.wb            = wb;
+  assign fwd_o.still_issued = still_issued;
+  assign fwd_o.wb           = wb;
   for (genvar i = 0; i < NumEntries; i++) begin : gen_forward_entry
-    assign fwd_o.sbe[i] = to_scoreboard_entry(entry_q[i], TagBits'(i));
+    assign fwd_o.result[i]       = entry_q[i].result;
+    assign fwd_o.result_valid[i] = entry_q[i].state.completed && !entry_q[i].ex.valid;
+    assign fwd_o.is_csr[i]       = entry_q[i].instr.fu == ariane_pkg::CSR;
   end
 
   ///////////////
@@ -431,7 +432,8 @@ module rob #(
   `ASSERT_KNOWN(DecodedAckKnown_A, decoded_instr_ack_o)
   `ASSERT_KNOWN(IssueValidKnown_A, issue_instr_valid_o)
   `ASSERT_KNOWN(StillIssuedKnown_A, fwd_o.still_issued)
-  `ASSERT_KNOWN(IssuePointerKnown_A, fwd_o.issue_pointer)
+  `ASSERT_KNOWN(ResultValidKnown_A, fwd_o.result_valid)
+  `ASSERT_KNOWN(IsCsrKnown_A, fwd_o.is_csr)
   `ASSERT_KNOWN(CancelValidKnown_A, cancel_valid_o)
   `ASSERT_KNOWN(RvfiIssuePointerKnown_A, rvfi_issue_pointer_o)
   `ASSERT_KNOWN(RvfiCommitPointerKnown_A, rvfi_commit_pointer_o)
@@ -440,7 +442,7 @@ module rob #(
                            cancel_restore_tag_o}), clk_i, !rst_ni)
 
   // Results and exception details carry load data and addresses, which are X when a load reads
-  // uninitialized memory: only the control fields of the entries and write-backs are checked
+  // uninitialized memory: only the control fields of the commit ports and write-backs are checked
   for (genvar i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin : gen_assert_commit_known
     `ASSERT_KNOWN(CommitInstrKnown_A, {
                   commit_instr_o[i].pc,
@@ -451,13 +453,6 @@ module rob #(
                   commit_instr_o[i].valid,
                   commit_instr_o[i].ex.valid
                   })
-  end
-
-  for (genvar i = 0; i < NumEntries; i++) begin : gen_assert_forward_known
-    `ASSERT_KNOWN(
-        ForwardEntryKnown_A, {
-        fwd_o.sbe[i].fu, fwd_o.sbe[i].op, fwd_o.sbe[i].rd, fwd_o.sbe[i].valid, fwd_o.sbe[i].ex.valid
-        })
   end
 
   for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_assert_wb_known

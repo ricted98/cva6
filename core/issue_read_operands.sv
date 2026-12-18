@@ -14,7 +14,6 @@
 //              This also includes all the forwarding logic
 
 `include "utils_macros.svh"
-`include "common_cells/assertions.svh"
 
 module issue_read_operands
   import ariane_pkg::*;
@@ -499,8 +498,8 @@ module issue_read_operands
   // ----------------------------------
   always_comb begin
     for (int unsigned i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-      fwd_res[i] = fwd_i.sbe[i].result;
-      fwd_res_valid[i] = fwd_i.sbe[i].valid & (~fwd_i.sbe[i].ex.valid);
+      fwd_res[i] = fwd_i.result[i];
+      fwd_res_valid[i] = fwd_i.result_valid[i];
     end
     for (int unsigned i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
       if (fwd_i.wb[i].valid && !fwd_i.wb[i].ex_valid) begin
@@ -512,11 +511,11 @@ module issue_read_operands
 
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
     assign rs1_res[i] = fwd_res[idx_hzd_rs1[i]];
-    assign rs1_is_not_csr[i] = rs1_fpr[i] || (fwd_i.sbe[idx_hzd_rs1[i]].fu != ariane_pkg::CSR);
+    assign rs1_is_not_csr[i] = rs1_fpr[i] || !fwd_i.is_csr[idx_hzd_rs1[i]];
     assign rs1_valid[i] = fwd_res_valid[idx_hzd_rs1[i]] && rs1_is_not_csr[i];
 
     assign rs2_res[i] = fwd_res[idx_hzd_rs2[i]];
-    assign rs2_is_not_csr[i] = rs2_fpr[i] || (fwd_i.sbe[idx_hzd_rs2[i]].fu != ariane_pkg::CSR);
+    assign rs2_is_not_csr[i] = rs2_fpr[i] || !fwd_i.is_csr[idx_hzd_rs2[i]];
     assign rs2_valid[i] = fwd_res_valid[idx_hzd_rs2[i]] && rs2_is_not_csr[i];
 
     assign rs3[i] = fwd_res[idx_hzd_rs3[i]];
@@ -1086,73 +1085,5 @@ module issue_read_operands
     else `ASSERT_WARNING("Got unknown value in one of the operands");
   end
   //pragma translate_on
-
-`ifdef INC_ASSERT
-  // The rename table agrees with a raw_checker search of the scoreboard, and binds in-flight
-  // entries only
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] reference_rd_list;
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                                reference_rd_is_fpr;
-
-  for (genvar i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin : gen_reference_rd
-    assign reference_rd_list[i]   = fwd_i.sbe[i].rd;
-    assign reference_rd_is_fpr[i] = CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(fwd_i.sbe[i].op);
-  end
-
-  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_rename_lockstep
-    logic [2:0][ariane_pkg::REG_ADDR_SIZE-1:0] reference_rs;
-    logic [2:0]                                reference_rs_is_fpr;
-
-    assign reference_rs = {
-      issue_instr_i[i].result[ariane_pkg::REG_ADDR_SIZE-1:0],
-      issue_instr_i[i].rs2,
-      issue_instr_i[i].rs1
-    };
-    assign reference_rs_is_fpr = {rs3_fpr[i], rs2_fpr[i], rs1_fpr[i]};
-
-    for (genvar j = 0; j < 3; j++) begin : gen_operand
-      logic                             table_valid;
-      logic [CVA6Cfg.TRANS_ID_BITS-1:0] table_tag;
-      logic                             reference_valid;
-      logic [CVA6Cfg.TRANS_ID_BITS-1:0] reference_tag;
-
-      assign table_valid = rs_producer_valid_i[i][j];
-      assign table_tag   = rs_producer_tag_i[i][j];
-
-      raw_checker #(
-          .CVA6Cfg(CVA6Cfg)
-      ) i_reference_raw_checker (
-          .clk_i          (clk_i),
-          .rst_ni         (rst_ni),
-          .rs_i           (reference_rs[j]),
-          .rs_fpr_i       (reference_rs_is_fpr[j]),
-          .rd_i           (reference_rd_list),
-          .rd_fpr_i       (reference_rd_is_fpr),
-          .still_issued_i (fwd_i.still_issued),
-          .issue_pointer_i(fwd_i.issue_pointer),
-          .idx_o          (reference_tag),
-          .valid_o        (reference_valid)
-      );
-
-      `ASSERT(RenameLockstep_A,
-              issue_instr_valid_i[i] |-> (table_valid == reference_valid) &&
-                  (!reference_valid || (table_tag == reference_tag)),
-              clk_i, !rst_ni, $sformatf(
-              "[rename_table] slot %0d rs%0d: table {%0b,%0d} raw_checker {%0b,%0d}",
-              i,
-              j + 1,
-              table_valid,
-              table_tag,
-              reference_valid,
-              reference_tag
-              ))
-
-      `ASSERT(
-          RenameInFlight_A, table_valid |-> fwd_i.still_issued[table_tag], clk_i, !rst_ni,
-          $sformatf(
-          "[rename_table] slot %0d rs%0d: binding to entry %0d, not in flight", i, j + 1, table_tag
-          ))
-    end
-  end
-`endif
 
 endmodule
