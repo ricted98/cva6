@@ -22,7 +22,7 @@ module rob #(
     parameter type exception_t = logic,
     parameter type scoreboard_entry_t = logic,
     parameter type forwarding_t = logic,
-    parameter type writeback_t = logic,
+    parameter type result_bus_t = logic,
     parameter type rs3_len_t = logic
 ) (
     // Subsystem Clock - SUBSYSTEM
@@ -71,14 +71,8 @@ module rob #(
 
     // Result from branch unit - EX_STAGE
     input bp_resolve_t resolved_branch_i,
-    // Transaction ID at which to write the result back - EX_STAGE
-    input logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] trans_id_i,
-    // Results to write back - EX_STAGE
-    input logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.XLEN-1:0] wbdata_i,
-    // Exception from a functional unit (e.g.: ld/st exception) - EX_STAGE
-    input exception_t [CVA6Cfg.NrWbPorts-1:0] ex_i,
-    // Indicates valid results - EX_STAGE
-    input logic [CVA6Cfg.NrWbPorts-1:0] wt_valid_i,
+    // Result bus, one port per writing unit - EX_STAGE
+    input result_bus_t [CVA6Cfg.NrWbPorts-1:0] result_bus_i,
     // Cvxif we for writeback - EX_STAGE
     input logic x_we_i,
     // CVXIF destination register - ISSUE_STAGE
@@ -161,7 +155,6 @@ module rob #(
   logic [CVA6Cfg.NrIssuePorts:0][TagBits-1:0] issue_pointer;
   logic [CVA6Cfg.NrCommitPorts-1:0][TagBits-1:0] commit_pointer_d, commit_pointer_q;
   logic [$clog2(CVA6Cfg.NrCommitPorts):0] num_commit;
-  writeback_t [CVA6Cfg.NrWbPorts-1:0]    wb;
 
   // Entry as the commit stage and the forwarding logic see it
   function automatic scoreboard_entry_t to_scoreboard_entry(rob_entry_t entry,
@@ -302,33 +295,33 @@ module rob #(
     // Write-back
     for (int unsigned i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
       // Results of flushed instructions still in a unit are dropped
-      if (wt_valid_i[i] && entry_q[trans_id_i[i]].state.allocated) begin
-        if (CVA6Cfg.RVZCMP && entry_q[trans_id_i[i]].instr.is_double_rd_macro_instr &&
-            entry_q[trans_id_i[i]].instr.is_macro_instr) begin
+      if (result_bus_i[i].valid && entry_q[result_bus_i[i].tag].state.allocated) begin
+        if (CVA6Cfg.RVZCMP && entry_q[result_bus_i[i].tag].instr.is_double_rd_macro_instr &&
+            entry_q[result_bus_i[i].tag].instr.is_macro_instr) begin
           // The last micro-op completes both; the first one, just before it, waits for it
-          if (entry_q[trans_id_i[i]].instr.is_last_macro_instr) begin
-            entry_d[trans_id_i[i]].state.completed = 1'b1;
-            entry_d[TagBits'(trans_id_i[i]-1'b1)].state.completed = 1'b1;
+          if (entry_q[result_bus_i[i].tag].instr.is_last_macro_instr) begin
+            entry_d[result_bus_i[i].tag].state.completed = 1'b1;
+            entry_d[TagBits'(result_bus_i[i].tag-1'b1)].state.completed = 1'b1;
           end
         end else begin
-          entry_d[trans_id_i[i]].state.completed = 1'b1;
+          entry_d[result_bus_i[i].tag].state.completed = 1'b1;
         end
-        entry_d[trans_id_i[i]].result = wbdata_i[i];
+        entry_d[result_bus_i[i].tag].result = result_bus_i[i].value;
         if (CVA6Cfg.DebugEn) begin
-          entry_d[trans_id_i[i]].instr.predict_address = resolved_branch_i.target_address;
+          entry_d[result_bus_i[i].tag].instr.predict_address = resolved_branch_i.target_address;
         end
-        if (entry_d[trans_id_i[i]].instr.fu == ariane_pkg::CVXIF) begin
-          entry_d[trans_id_i[i]].instr.rd = x_we_i ? x_rd_i : '0;
+        if (entry_d[result_bus_i[i].tag].instr.fu == ariane_pkg::CVXIF) begin
+          entry_d[result_bus_i[i].tag].instr.rd = x_we_i ? x_rd_i : '0;
         end
         // An exception, or a load data trigger break (timing set, valid clear) that lands on
         // the next instruction
-        if (ex_i[i].valid || ex_i[i].timing) begin
-          entry_d[trans_id_i[i]].ex = ex_i[i];
+        if (result_bus_i[i].ex.valid || result_bus_i[i].ex.timing) begin
+          entry_d[result_bus_i[i].tag].ex = result_bus_i[i].ex;
         end else if (CVA6Cfg.FpPresent &&
-                     ((entry_q[trans_id_i[i]].instr.fu == ariane_pkg::FPU) ||
-                      (entry_q[trans_id_i[i]].instr.fu == ariane_pkg::FPU_VEC))) begin
+                     ((entry_q[result_bus_i[i].tag].instr.fu == ariane_pkg::FPU) ||
+                      (entry_q[result_bus_i[i].tag].instr.fu == ariane_pkg::FPU_VEC))) begin
           // The FPU writes its flags in the cause, never a valid exception
-          entry_d[trans_id_i[i]].ex.cause = ex_i[i].cause;
+          entry_d[result_bus_i[i].tag].ex.cause = result_bus_i[i].ex.cause;
         end
       end
     end
@@ -368,7 +361,7 @@ module rob #(
   //////////////
 
   assign bmiss = resolved_branch_i.is_mispredict;
-  assign after_flu_wb = trans_id_i[ariane_pkg::FLU_WB] + 1'b1;
+  assign after_flu_wb = result_bus_i[ariane_pkg::FLU_WB].tag + 1'b1;
 
   if (CVA6Cfg.NrCommitPorts == 2) begin : gen_num_commit_two
     assign num_commit = commit_ack_i[1] + commit_ack_i[0];
@@ -387,15 +380,8 @@ module rob #(
   // Forwarding //
   ////////////////
 
-  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_forward_writeback
-    assign wb[i].valid    = wt_valid_i[i];
-    assign wb[i].data     = wbdata_i[i];
-    assign wb[i].ex_valid = ex_i[i].valid;
-    assign wb[i].trans_id = trans_id_i[i];
-  end
-
   assign fwd_o.still_issued = still_issued;
-  assign fwd_o.wb           = wb;
+  assign fwd_o.result_bus = result_bus_i;
   for (genvar i = 0; i < NumEntries; i++) begin : gen_forward_entry
     assign fwd_o.result[i]       = entry_q[i].result;
     assign fwd_o.result_valid[i] = entry_q[i].state.completed && !entry_q[i].ex.valid;
@@ -455,10 +441,10 @@ module rob #(
                   })
   end
 
-  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_assert_wb_known
-    `ASSERT(ForwardWritebackKnown_A,
-            fwd_o.wb[i].valid |-> !$isunknown({fwd_o.wb[i].trans_id, fwd_o.wb[i].ex_valid}), clk_i,
-            !rst_ni)
+  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_assert_result_bus_known
+    `ASSERT(ResultBusKnown_A,
+            result_bus_i[i].valid |-> !$isunknown({result_bus_i[i].tag, result_bus_i[i].ex.valid}),
+            clk_i, !rst_ni)
   end
 
   `ASSERT_INIT(NumEntriesPow2_A, NumEntries == 2 ** TagBits,
@@ -478,8 +464,9 @@ module rob #(
   for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_assert_wb
     for (genvar j = i + 1; j < CVA6Cfg.NrWbPorts; j++) begin : gen_assert_wb_pair
       `ASSERT(UniqueWritebackTag_A,
-              wt_valid_i[i] && wt_valid_i[j] |-> trans_id_i[i] != trans_id_i[j], clk_i, !rst_ni,
-              "[rob] two units write back the same entry")
+              result_bus_i[i].valid && result_bus_i[j].valid |->
+                  result_bus_i[i].tag != result_bus_i[j].tag,
+              clk_i, !rst_ni, "[rob] two units write back the same entry")
     end
   end
 

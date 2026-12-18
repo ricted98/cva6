@@ -23,7 +23,7 @@ module issue_read_operands
     parameter type fu_data_t = logic,
     parameter type scoreboard_entry_t = logic,
     parameter type forwarding_t = logic,
-    parameter type writeback_t = logic,
+    parameter type result_bus_t = logic,
     parameter type rs3_len_t = logic,
     parameter type x_issue_req_t = logic,
     parameter type x_issue_resp_t = logic,
@@ -502,9 +502,9 @@ module issue_read_operands
       fwd_res_valid[i] = fwd_i.result_valid[i];
     end
     for (int unsigned i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
-      if (fwd_i.wb[i].valid && !fwd_i.wb[i].ex_valid) begin
-        fwd_res[fwd_i.wb[i].trans_id] = fwd_i.wb[i].data;
-        fwd_res_valid[fwd_i.wb[i].trans_id] = 1'b1;
+      if (fwd_i.result_bus[i].valid && !fwd_i.result_bus[i].ex.valid) begin
+        fwd_res[fwd_i.result_bus[i].tag] = fwd_i.result_bus[i].value;
+        fwd_res_valid[fwd_i.result_bus[i].tag] = 1'b1;
       end
     end
   end

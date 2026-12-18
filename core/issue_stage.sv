@@ -24,7 +24,7 @@ module issue_stage
     parameter type exception_t = logic,
     parameter type fu_data_t = logic,
     parameter type scoreboard_entry_t = logic,
-    parameter type writeback_t = logic,
+    parameter type result_bus_t = logic,
     parameter type x_issue_req_t = logic,
     parameter type x_issue_resp_t = logic,
     parameter type x_register_t = logic,
@@ -128,16 +128,10 @@ module issue_stage
     output x_commit_t x_commit_o,
     // CVXIF Transaction rejected -> instruction is illegal - EX_STAGE
     output logic x_transaction_rejected_o,
-    // Transaction ID - EX_STAGE
-    input logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] trans_id_i,
     // Result from branch unit - EX_STAGE
     input bp_resolve_t resolved_branch_i,
-    // Results to write back - EX_STAGE
-    input logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.XLEN-1:0] wbdata_i,
-    // exception from execute stage or CVXIF - EX_STAGE
-    input exception_t [CVA6Cfg.NrWbPorts-1:0] ex_ex_i,
-    // Indicates valid results - EX_STAGE
-    input logic [CVA6Cfg.NrWbPorts-1:0] wt_valid_i,
+    // Result bus, one port per writing unit - EX_STAGE
+    input result_bus_t [CVA6Cfg.NrWbPorts-1:0] result_bus_i,
     // CVXIF write enable - EX_STAGE
     input logic x_we_i,
     // CVXIF destination register - EX_STAGE
@@ -178,7 +172,7 @@ module issue_stage
   typedef logic [(CVA6Cfg.NrRgprPorts == 3 ? CVA6Cfg.XLEN : CVA6Cfg.FLen)-1:0] rs3_len_t;
   typedef struct packed {
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   still_issued;
-    writeback_t [CVA6Cfg.NrWbPorts-1:0]                 wb;
+    result_bus_t [CVA6Cfg.NrWbPorts-1:0]                result_bus;
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0][CVA6Cfg.XLEN-1:0] result;
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   result_valid;
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   is_csr;
@@ -221,7 +215,7 @@ module issue_stage
       .CVA6Cfg   (CVA6Cfg),
       .rs3_len_t (rs3_len_t),
       .bp_resolve_t(bp_resolve_t),
-      .writeback_t(writeback_t),
+      .result_bus_t(result_bus_t),
       .forwarding_t(forwarding_t),
       .exception_t(exception_t),
       .scoreboard_entry_t(scoreboard_entry_t)
@@ -247,10 +241,7 @@ module issue_stage
       .issue_ack_i             (issue_ack_iro_sb),
       .fwd_o                   (fwd),
       .resolved_branch_i       (resolved_branch_i),
-      .trans_id_i              (trans_id_i),
-      .wbdata_i                (wbdata_i),
-      .ex_i                    (ex_ex_i),
-      .wt_valid_i,
+      .result_bus_i,
       .x_we_i,
       .x_rd_i,
       .prev_producer_valid_i   (rename_alloc_prev_producer_valid),
@@ -337,7 +328,7 @@ module issue_stage
       .fu_data_t          (fu_data_t),
       .scoreboard_entry_t (scoreboard_entry_t),
       .rs3_len_t          (rs3_len_t),
-      .writeback_t        (writeback_t),
+      .result_bus_t       (result_bus_t),
       .forwarding_t       (forwarding_t),
       .x_issue_req_t      (x_issue_req_t),
       .x_issue_resp_t     (x_issue_resp_t),

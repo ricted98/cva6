@@ -240,11 +240,11 @@ module cva6_pipeline
     logic is_double_rd_macro_instr;  // is double move decoded 32bit instruction of macro definition
     logic is_zcmt;  //is a zcmt instruction
   };
-  localparam type writeback_t = struct packed {
-    logic valid;  // wb data is valid
-    logic [CVA6Cfg.XLEN-1:0] data;  //wb data
-    logic ex_valid;  // exception from WB
-    logic [CVA6Cfg.TRANS_ID_BITS-1:0] trans_id;  //transaction ID
+  localparam type result_bus_t = struct packed {
+    logic valid;  // a unit writes back this cycle
+    logic [CVA6Cfg.TRANS_ID_BITS-1:0] tag;  // ROB entry of the instruction
+    logic [CVA6Cfg.XLEN-1:0] value;  // result
+    exception_t ex;  // exception, or FPU flags in the cause
   };
 
   // branch-predict
@@ -755,6 +755,14 @@ CVA6Cfg.NrCommitPorts
   end
   assign cvxif_req_o = cvxif_req;
 
+  result_bus_t [CVA6Cfg.NrWbPorts-1:0] result_bus_ex_id;
+  for (genvar i = 0; i < CVA6Cfg.NrWbPorts; i++) begin : gen_result_bus
+    assign result_bus_ex_id[i].valid = wt_valid_ex_id[i];
+    assign result_bus_ex_id[i].tag   = trans_id_ex_id[i];
+    assign result_bus_ex_id[i].value = wbdata_ex_id[i];
+    assign result_bus_ex_id[i].ex    = ex_ex_ex_id[i];
+  end
+
   // ---------
   // Issue
   // ---------
@@ -769,7 +777,7 @@ CVA6Cfg.NrCommitPorts
       .exception_t        (exception_t),
       .fu_data_t          (fu_data_t),
       .scoreboard_entry_t (scoreboard_entry_t),
-      .writeback_t        (writeback_t),
+      .result_bus_t       (result_bus_t),
       .x_issue_req_t      (x_issue_req_t),
       .x_issue_resp_t     (x_issue_resp_t),
       .x_register_t       (x_register_t),
@@ -837,11 +845,8 @@ CVA6Cfg.NrCommitPorts
       .x_commit_o              (x_commit),
       .x_transaction_rejected_o(x_transaction_rejected),
       // Commit
-      .trans_id_i              (trans_id_ex_id),
       .resolved_branch_i       (resolved_branch),
-      .wbdata_i                (wbdata_ex_id),
-      .ex_ex_i                 (ex_ex_ex_id),
-      .wt_valid_i              (wt_valid_ex_id),
+      .result_bus_i            (result_bus_ex_id),
       .x_we_i                  (x_we_ex_id),
       .x_rd_i                  (x_rd_ex_id),
 
