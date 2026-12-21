@@ -52,6 +52,10 @@ module issue_read_operands
     input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_valid_i,
     // Tag of that producer - RENAME_TABLE
     input logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.TRANS_ID_BITS-1:0] rs_producer_tag_i,
+    // That producer's result can be forwarded this cycle - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_ready_i,
+    // That producer has an unknown latency - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_unknown_i,
     // FU data useful to execute instruction - EX_STAGE
     output fu_data_t [CVA6Cfg.NrIssuePorts-1:0] fu_data_o,
     // ALU to ALU bypass control - EX_STAGE
@@ -512,14 +516,17 @@ module issue_read_operands
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
     assign rs1_res[i] = fwd_res[idx_hzd_rs1[i]];
     assign rs1_is_not_csr[i] = rs1_fpr[i] || !fwd_i.is_csr[idx_hzd_rs1[i]];
-    assign rs1_valid[i] = fwd_res_valid[idx_hzd_rs1[i]] && rs1_is_not_csr[i];
+    assign rs1_valid[i] = rs_producer_ready_i[i][0] || (rs_producer_unknown_i[i][0] &&
+        fwd_res_valid[idx_hzd_rs1[i]] && rs1_is_not_csr[i]);
 
     assign rs2_res[i] = fwd_res[idx_hzd_rs2[i]];
     assign rs2_is_not_csr[i] = rs2_fpr[i] || !fwd_i.is_csr[idx_hzd_rs2[i]];
-    assign rs2_valid[i] = fwd_res_valid[idx_hzd_rs2[i]] && rs2_is_not_csr[i];
+    assign rs2_valid[i] = rs_producer_ready_i[i][1] || (rs_producer_unknown_i[i][1] &&
+        fwd_res_valid[idx_hzd_rs2[i]] && rs2_is_not_csr[i]);
 
     assign rs3[i] = fwd_res[idx_hzd_rs3[i]];
-    assign rs3_valid[i] = fwd_res_valid[idx_hzd_rs3[i]];
+    assign rs3_valid[i] = rs_producer_ready_i[i][2] ||
+        (rs_producer_unknown_i[i][2] && fwd_res_valid[idx_hzd_rs3[i]]);
 
     if (CVA6Cfg.NrRgprPorts == 3) begin
       assign rs3_res[i] = rs3[i][CVA6Cfg.XLEN-1:0];

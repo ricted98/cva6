@@ -541,6 +541,28 @@ package ariane_pkg;
     endcase
   endfunction
 
+  localparam int unsigned READY_COUNT_BITS = 1;
+
+  typedef struct packed {
+    logic                        unknown;  // variable latency: wait for the write-back
+    logic [READY_COUNT_BITS-1:0] count;    // cycles until the result can be forwarded, minus one
+  } ready_time_t;
+
+  localparam ready_time_t READY_TIME_UNKNOWN = '{unknown: 1'b1, count: '0};
+
+  function automatic ready_time_t producer_ready_time(input fu_t fu, input fu_op op);
+    unique case (fu)
+      ALU, CTRL_FLOW: return '{unknown: 1'b0, count: READY_COUNT_BITS'(0)};
+      MULT: begin
+        if (op inside {DIV, DIVU, DIVW, DIVUW, REM, REMU, REMW, REMUW}) begin
+          return READY_TIME_UNKNOWN;
+        end
+        return '{unknown: 1'b0, count: READY_COUNT_BITS'(1)};
+      end
+      default: return READY_TIME_UNKNOWN;
+    endcase
+  endfunction
+
   // -------------------------------
   // Extract Src/Dst FP Reg from Op
   // -------------------------------

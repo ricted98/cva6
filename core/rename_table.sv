@@ -24,6 +24,8 @@ module rename_table #(
     input logic [CVA6Cfg.NrIssuePorts-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] alloc_rd_i,
     // Destination is an FPR - DECODE
     input logic [CVA6Cfg.NrIssuePorts-1:0] alloc_rd_is_fpr_i,
+    // Ready time of the new producer - ISSUE_STAGE
+    input ariane_pkg::ready_time_t [CVA6Cfg.NrIssuePorts-1:0] alloc_ready_time_i,
     // Binding overwritten by the allocation, to be kept in the entry - SCOREBOARD
     output logic [CVA6Cfg.NrIssuePorts-1:0] alloc_prev_producer_valid_o,
     // Tag of the overwritten binding - SCOREBOARD
@@ -37,6 +39,10 @@ module rename_table #(
     output logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_valid_o,
     // Tag of that producer - ISSUE_READ_OPERANDS
     output logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.TRANS_ID_BITS-1:0] rs_producer_tag_o,
+    // That producer's result can be forwarded this cycle - ISSUE_READ_OPERANDS
+    output logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_ready_o,
+    // That producer has an unknown latency - ISSUE_READ_OPERANDS
+    output logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_unknown_o,
 
     // Entry cancelled on a mispredict - SCOREBOARD
     input logic cancel_valid_i,
@@ -70,6 +76,7 @@ module rename_table #(
   typedef struct packed {
     logic [CVA6Cfg.TRANS_ID_BITS-1:0] producer_tag;
     logic                             producer_valid;
+    ariane_pkg::ready_time_t          ready_time;
   } rename_entry_t;
 
   rename_entry_t [NumRegisters-1:0] entry_d, entry_q;
@@ -103,9 +110,12 @@ module rename_table #(
     end
 
     for (genvar j = 0; j < 3; j++) begin : gen_operand
-      assign lookup_register[i][j]     = {rs_is_fpr_i[i][j], rs_i[i][j]};
+      assign lookup_register[i][j] = {rs_is_fpr_i[i][j], rs_i[i][j]};
       assign rs_producer_valid_o[i][j] = entry_q[lookup_register[i][j]].producer_valid;
-      assign rs_producer_tag_o[i][j]   = entry_q[lookup_register[i][j]].producer_tag;
+      assign rs_producer_tag_o[i][j] = entry_q[lookup_register[i][j]].producer_tag;
+      assign rs_producer_ready_o[i][j] = !entry_q[lookup_register[i][j]].ready_time.unknown &&
+          (entry_q[lookup_register[i][j]].ready_time.count == '0);
+      assign rs_producer_unknown_o[i][j] = entry_q[lookup_register[i][j]].ready_time.unknown;
     end
   end
 
@@ -137,9 +147,19 @@ module rename_table #(
   always_comb begin : entry_comb
     entry_d = entry_q;
 
+    // Ready times of known latency count down to zero
+    for (int unsigned i = 0; i < NumRegisters; i++) begin
+      if (entry_q[i].producer_valid && !entry_q[i].ready_time.unknown &&
+          (entry_q[i].ready_time.count != '0)) begin
+        entry_d[i].ready_time.count = entry_q[i].ready_time.count - 1'b1;
+      end
+    end
+
     if (cancel_valid_i && (entry_q[cancel_register].producer_tag == cancel_tag_i)) begin
-      entry_d[cancel_register].producer_tag   = cancel_prev_producer_tag_i;
+      entry_d[cancel_register].producer_tag = cancel_prev_producer_tag_i;
       entry_d[cancel_register].producer_valid = cancel_prev_producer_live;
+      // The restored producer's ready time was overwritten
+      entry_d[cancel_register].ready_time.unknown = 1'b1;
     end
 
     for (int unsigned i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
@@ -152,6 +172,7 @@ module rename_table #(
       if (alloc_valid_i[i]) begin
         entry_d[alloc_register[i]].producer_tag   = alloc_tag_i[i];
         entry_d[alloc_register[i]].producer_valid = 1'b1;
+        entry_d[alloc_register[i]].ready_time     = alloc_ready_time_i[i];
       end
     end
 
@@ -187,6 +208,8 @@ module rename_table #(
   `ASSERT_KNOWN(AllocPrevIdKnown_A, alloc_prev_producer_tag_o)
   `ASSERT_KNOWN(RsValidKnown_A, rs_producer_valid_o)
   `ASSERT_KNOWN(RsIdKnown_A, rs_producer_tag_o)
+  `ASSERT_KNOWN(RsReadyKnown_A, rs_producer_ready_o)
+  `ASSERT_KNOWN(RsUnknownKnown_A, rs_producer_unknown_o)
 
   if (CVA6Cfg.NrIssuePorts > 1) begin : gen_cover_chain
     `COVER(AllocChain_C,

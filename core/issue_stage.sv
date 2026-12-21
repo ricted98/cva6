@@ -191,12 +191,15 @@ module issue_stage
   logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_alloc_tag;
   logic [CVA6Cfg.NrIssuePorts-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] rename_alloc_rd;
   logic [CVA6Cfg.NrIssuePorts-1:0] rename_alloc_rd_is_fpr;
+  ariane_pkg::ready_time_t [CVA6Cfg.NrIssuePorts-1:0] rename_alloc_ready_time;
   logic [CVA6Cfg.NrIssuePorts-1:0] rename_alloc_prev_producer_valid;
   logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_alloc_prev_producer_tag;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0][ariane_pkg::REG_ADDR_SIZE-1:0] rename_rs;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_is_fpr;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_valid;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_rs_producer_tag;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_ready;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_unknown;
   logic rename_cancel_valid;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] rename_cancel_tag;
   logic [ariane_pkg::REG_ADDR_SIZE-1:0] rename_cancel_rd;
@@ -267,6 +270,15 @@ module issue_stage
     assign rename_alloc_rd_is_fpr[i] = CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(
         decoded_instr_i[i].op
     );
+    ariane_pkg::ready_time_t decoded_ready_time;
+    assign decoded_ready_time = ariane_pkg::producer_ready_time(
+        decoded_instr_i[i].fu, decoded_instr_i[i].op
+    );
+    // An instruction with an exception never forwards its result
+    assign rename_alloc_ready_time[i] = '{
+            unknown: decoded_ready_time.unknown || decoded_instr_i[i].ex.valid,
+            count: decoded_ready_time.count
+        };
     assign rename_rs[i][0] = issue_instr_sb_iro[i].rs1;
     assign rename_rs[i][1] = issue_instr_sb_iro[i].rs2;
     assign rename_rs[i][2] = issue_instr_sb_iro[i].result[ariane_pkg::REG_ADDR_SIZE-1:0];
@@ -300,12 +312,15 @@ module issue_stage
       .alloc_tag_i                 (rename_alloc_tag),
       .alloc_rd_i                  (rename_alloc_rd),
       .alloc_rd_is_fpr_i           (rename_alloc_rd_is_fpr),
+      .alloc_ready_time_i          (rename_alloc_ready_time),
       .alloc_prev_producer_valid_o (rename_alloc_prev_producer_valid),
       .alloc_prev_producer_tag_o   (rename_alloc_prev_producer_tag),
       .rs_i                        (rename_rs),
       .rs_is_fpr_i                 (rename_rs_is_fpr),
       .rs_producer_valid_o         (rename_rs_producer_valid),
       .rs_producer_tag_o           (rename_rs_producer_tag),
+      .rs_producer_ready_o         (rename_rs_producer_ready),
+      .rs_producer_unknown_o       (rename_rs_producer_unknown),
       .cancel_valid_i              (rename_cancel_valid),
       .cancel_tag_i                (rename_cancel_tag),
       .cancel_rd_i                 (rename_cancel_rd),
@@ -347,6 +362,8 @@ module issue_stage
       .fwd_i                   (fwd),
       .rs_producer_valid_i     (rename_rs_producer_valid),
       .rs_producer_tag_i       (rename_rs_producer_tag),
+      .rs_producer_ready_i     (rename_rs_producer_ready),
+      .rs_producer_unknown_i   (rename_rs_producer_unknown),
       .fu_data_o               (fu_data_o),
       .alu_bypass_o            (alu_bypass_o),
       .rs1_forwarding_o        (rs1_forwarding_o),
@@ -400,6 +417,18 @@ module issue_stage
   );
 
 `ifdef INC_ASSERT
+  // Result of each ROB entry can be forwarded: completed without exception, or on the result bus
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0] reference_result_available;
+
+  always_comb begin : reference_result_available_comb
+    reference_result_available = fwd.result_valid;
+    for (int unsigned k = 0; k < CVA6Cfg.NrWbPorts; k++) begin
+      if (fwd.result_bus[k].valid && !fwd.result_bus[k].ex.valid) begin
+        reference_result_available[fwd.result_bus[k].tag] = 1'b1;
+      end
+    end
+  end
+
   // The rename table agrees with a raw_checker search of the ROB, and binds in-flight entries
   // only
   logic [CVA6Cfg.NR_SB_ENTRIES-1:0][ariane_pkg::REG_ADDR_SIZE-1:0] reference_rd_list;
@@ -452,6 +481,28 @@ module issue_stage
           RenameInFlight_A, table_valid |-> fwd.still_issued[table_tag], clk_i, !rst_ni, $sformatf(
           "[rename_table] slot %0d rs%0d: binding to entry %0d, not in flight", i, j + 1, table_tag
           ))
+
+      // A ready time at zero means the result can be forwarded, and a known one reaches zero
+      // in the cycle the result becomes available
+      `ASSERT(ReadyTimeData_A,
+              issue_instr_valid_sb_iro[i] && table_valid && rename_rs_producer_ready[i][j] |->
+                  reference_result_available[table_tag],
+              clk_i, !rst_ni, $sformatf(
+              "[rename_table] slot %0d rs%0d: entry %0d ready, result not available",
+              i,
+              j + 1,
+              table_tag
+              ))
+
+      `ASSERT(ReadyTimeTiming_A,
+              issue_instr_valid_sb_iro[i] && table_valid && !rename_rs_producer_unknown[i][j] &&
+                  reference_result_available[table_tag] |-> rename_rs_producer_ready[i][j],
+              clk_i, !rst_ni, $sformatf(
+              "[rename_table] slot %0d rs%0d: entry %0d result available, ready time not zero",
+              i,
+              j + 1,
+              table_tag
+              ))
     end
   end
 `endif
