@@ -18,6 +18,7 @@
 
 module rob #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
+    localparam int unsigned WbPortBits = (CVA6Cfg.NrWbPorts > 1) ? $clog2(CVA6Cfg.NrWbPorts) : 1,
     parameter type bp_resolve_t = logic,
     parameter type exception_t = logic,
     parameter type scoreboard_entry_t = logic,
@@ -82,6 +83,8 @@ module rob #(
     input logic [CVA6Cfg.NrIssuePorts-1:0] prev_producer_valid_i,
     // Tag of that binding - RENAME_TABLE
     input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] prev_producer_tag_i,
+    // Write-back port of that binding - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][WbPortBits-1:0] prev_producer_wb_port_i,
     // Entry cancelled on a mispredict - RENAME_TABLE
     output logic cancel_valid_o,
     // Tag of the cancelled entry - RENAME_TABLE
@@ -94,6 +97,8 @@ module rob #(
     output logic cancel_restore_valid_o,
     // Tag of that binding - RENAME_TABLE
     output logic [CVA6Cfg.TRANS_ID_BITS-1:0] cancel_restore_tag_o,
+    // Write-back port of that binding - RENAME_TABLE
+    output logic [WbPortBits-1:0] cancel_restore_wb_port_o,
 
     // Issue pointer - RVFI
     output logic [ CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rvfi_issue_pointer_o,
@@ -114,9 +119,10 @@ module rob #(
 
   // Rename-table binding the entry overwrote, restored when it is cancelled
   typedef struct packed {
-    logic               rd_is_fpr;
-    logic               prev_producer_valid;
-    logic [TagBits-1:0] prev_producer_tag;
+    logic                  rd_is_fpr;
+    logic                  prev_producer_valid;
+    logic [TagBits-1:0]    prev_producer_tag;
+    logic [WbPortBits-1:0] prev_producer_wb_port;
   } rob_rename_t;
 
   // Instruction, written at allocation
@@ -189,6 +195,7 @@ module rob #(
   assign cancel_rd_is_fpr_o = entry_q[after_flu_wb].rename.rd_is_fpr;
   assign cancel_restore_valid_o = entry_q[after_flu_wb].rename.prev_producer_valid;
   assign cancel_restore_tag_o = entry_q[after_flu_wb].rename.prev_producer_tag;
+  assign cancel_restore_wb_port_o = entry_q[after_flu_wb].rename.prev_producer_wb_port;
 
   ///////////////
   // Occupancy //
@@ -259,7 +266,8 @@ module rob #(
         entry_d[issue_pointer[i]].rename = '{
             rd_is_fpr: CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(decoded_instr_i[i].op),
             prev_producer_valid: prev_producer_valid_i[i],
-            prev_producer_tag: prev_producer_tag_i[i]
+            prev_producer_tag: prev_producer_tag_i[i],
+            prev_producer_wb_port: prev_producer_wb_port_i[i]
         };
         entry_d[issue_pointer[i]].instr = '{
             pc: decoded_instr_i[i].pc,
@@ -425,7 +433,7 @@ module rob #(
   `ASSERT_KNOWN(RvfiCommitPointerKnown_A, rvfi_commit_pointer_o)
   `ASSERT(CancelKnown_A, cancel_valid_o |-> !$isunknown
                          ({cancel_tag_o, cancel_rd_o, cancel_rd_is_fpr_o, cancel_restore_valid_o,
-                           cancel_restore_tag_o}), clk_i, !rst_ni)
+                           cancel_restore_tag_o, cancel_restore_wb_port_o}), clk_i, !rst_ni)
 
   // Results and exception details carry load data and addresses, which are X when a load reads
   // uninitialized memory: only the control fields of the commit ports and write-backs are checked

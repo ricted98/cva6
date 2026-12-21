@@ -19,6 +19,7 @@ module issue_read_operands
   import ariane_pkg::*;
 #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
+    localparam int unsigned WbPortBits = (CVA6Cfg.NrWbPorts > 1) ? $clog2(CVA6Cfg.NrWbPorts) : 1,
     parameter type branchpredict_sbe_t = logic,
     parameter type fu_data_t = logic,
     parameter type scoreboard_entry_t = logic,
@@ -56,6 +57,10 @@ module issue_read_operands
     input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_ready_i,
     // That producer has an unknown latency - RENAME_TABLE
     input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_unknown_i,
+    // Write-back port of that producer - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][2:0][WbPortBits-1:0] rs_producer_wb_port_i,
+    // That producer's result is in the ROB, no longer on the result bus - RENAME_TABLE
+    input logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_producer_in_rob_i,
     // FU data useful to execute instruction - EX_STAGE
     output fu_data_t [CVA6Cfg.NrIssuePorts-1:0] fu_data_o,
     // ALU to ALU bypass control - EX_STAGE
@@ -100,6 +105,8 @@ module issue_read_operands
     output logic [2:0] fpu_rm_o,
     // ALU2 FU is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_o,
+    // The instruction of each slot goes to the second ALU - ISSUE_STAGE
+    output logic [CVA6Cfg.NrIssuePorts-1:0] use_alu2_o,
     // CSR is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] csr_valid_o,
     // CVXIF FU is valid - EX_STAGE
@@ -204,8 +211,6 @@ module issue_read_operands
 
 
   //fwd logic
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][         CVA6Cfg.XLEN-1:0] fwd_res;
-  logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                            fwd_res_valid;
 
   logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                            rs1_is_not_csr;
   logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                            rs2_is_not_csr;
@@ -330,6 +335,7 @@ module issue_read_operands
   end else begin
     assign use_alu2 = '0;
   end
+  assign use_alu2_o = use_alu2[CVA6Cfg.NrIssuePorts-1:0];
   assign tinst_o = CVA6Cfg.RVH ? tinst_q : '0;
   // ---------------
   // Issue Stage
@@ -499,34 +505,46 @@ module issue_read_operands
 
   // ----------------------------------
   // Read Operands (a.k.a forwarding)
+  // A known producer's result is on its write-back port or, once written, in the ROB. An unknown
+  // producer's result is on its port only if the port carries its tag.
   // ----------------------------------
-  always_comb begin
-    for (int unsigned i = 0; i < CVA6Cfg.NR_SB_ENTRIES; i++) begin
-      fwd_res[i] = fwd_i.result[i];
-      fwd_res_valid[i] = fwd_i.result_valid[i];
-    end
-    for (int unsigned i = 0; i < CVA6Cfg.NrWbPorts; i++) begin
-      if (fwd_i.result_bus[i].valid && !fwd_i.result_bus[i].ex.valid) begin
-        fwd_res[fwd_i.result_bus[i].tag] = fwd_i.result_bus[i].value;
-        fwd_res_valid[fwd_i.result_bus[i].tag] = 1'b1;
-      end
+
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.XLEN-1:0] rs_value;  // operand value
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_written;  // unknown producer: written back
+
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_issue_port_fwd
+    for (genvar j = 0; j < 3; j++) begin : gen_operand_fwd
+      result_bus_t                             port;  // the producer's own write-back port
+      logic        [CVA6Cfg.TRANS_ID_BITS-1:0] tag;
+      logic                                    on_port;  // the producer writes back this cycle
+
+      assign tag = rs_producer_tag_i[i][j];
+      assign port = fwd_i.result_bus[rs_producer_wb_port_i[i][j]];
+      assign on_port = port.valid && !port.ex.valid && (port.tag == tag);
+
+      assign rs_written[i][j] = on_port || fwd_i.result_valid[tag];
+      assign rs_value[i][j] =
+          // Producer with known latency without a valid result in the ROB
+          (!rs_producer_unknown_i[i][j] && !rs_producer_in_rob_i[i][j]) ||
+          // Producer with unknown latency with valid writeback in the current cycle
+          (rs_producer_unknown_i[i][j] && on_port) ? port.value : fwd_i.result[tag];
     end
   end
 
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-    assign rs1_res[i] = fwd_res[idx_hzd_rs1[i]];
+    assign rs1_res[i] = rs_value[i][0];
     assign rs1_is_not_csr[i] = rs1_fpr[i] || !fwd_i.is_csr[idx_hzd_rs1[i]];
     assign rs1_valid[i] = rs_producer_ready_i[i][0] || (rs_producer_unknown_i[i][0] &&
-        fwd_res_valid[idx_hzd_rs1[i]] && rs1_is_not_csr[i]);
+        rs_written[i][0] && rs1_is_not_csr[i]);
 
-    assign rs2_res[i] = fwd_res[idx_hzd_rs2[i]];
+    assign rs2_res[i] = rs_value[i][1];
     assign rs2_is_not_csr[i] = rs2_fpr[i] || !fwd_i.is_csr[idx_hzd_rs2[i]];
     assign rs2_valid[i] = rs_producer_ready_i[i][1] || (rs_producer_unknown_i[i][1] &&
-        fwd_res_valid[idx_hzd_rs2[i]] && rs2_is_not_csr[i]);
+        rs_written[i][1] && rs2_is_not_csr[i]);
 
-    assign rs3[i] = fwd_res[idx_hzd_rs3[i]];
+    assign rs3[i] = rs_value[i][2];
     assign rs3_valid[i] = rs_producer_ready_i[i][2] ||
-        (rs_producer_unknown_i[i][2] && fwd_res_valid[idx_hzd_rs3[i]]);
+        (rs_producer_unknown_i[i][2] && rs_written[i][2]);
 
     if (CVA6Cfg.NrRgprPorts == 3) begin
       assign rs3_res[i] = rs3[i][CVA6Cfg.XLEN-1:0];

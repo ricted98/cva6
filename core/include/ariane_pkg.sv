@@ -550,6 +550,23 @@ package ariane_pkg;
 
   localparam ready_time_t READY_TIME_UNKNOWN = '{unknown: 1'b1, count: '0};
 
+  // Write-back port of a producer: the second ALU shares the FPU port, the ALU, branch unit, CSR,
+  // multiplier and AES share the FLU port
+  function automatic int unsigned producer_wb_port(input fu_t fu, input logic use_alu2);
+    case (fu)
+      LOAD: return LOAD_WB;
+      STORE: return STORE_WB;
+      FPU, FPU_VEC: return FPU_WB;
+      CVXIF: return X_WB;
+      default: begin
+        if (fu == ALU && use_alu2) begin
+          return FPU_WB;
+        end
+        return FLU_WB;
+      end
+    endcase
+  endfunction
+
   function automatic ready_time_t producer_ready_time(input fu_t fu, input fu_op op);
     unique case (fu)
       ALU, CTRL_FLOW: return '{unknown: 1'b0, count: READY_COUNT_BITS'(0)};

@@ -200,6 +200,13 @@ module issue_stage
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.TRANS_ID_BITS-1:0] rename_rs_producer_tag;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_ready;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_unknown;
+  localparam int unsigned WbPortBits = (CVA6Cfg.NrWbPorts > 1) ? $clog2(CVA6Cfg.NrWbPorts) : 1;
+  logic [CVA6Cfg.NrIssuePorts-1:0][WbPortBits-1:0] rename_alloc_wb_port;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0][WbPortBits-1:0] rename_rs_producer_wb_port;
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_in_rob;
+  logic [CVA6Cfg.NrIssuePorts-1:0] use_alu2_iro;
+  logic [CVA6Cfg.NrIssuePorts-1:0][WbPortBits-1:0] rename_alloc_prev_producer_wb_port;
+  logic [WbPortBits-1:0] rename_cancel_prev_producer_wb_port;
   logic rename_cancel_valid;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] rename_cancel_tag;
   logic [ariane_pkg::REG_ADDR_SIZE-1:0] rename_cancel_rd;
@@ -249,12 +256,14 @@ module issue_stage
       .x_rd_i,
       .prev_producer_valid_i   (rename_alloc_prev_producer_valid),
       .prev_producer_tag_i     (rename_alloc_prev_producer_tag),
+      .prev_producer_wb_port_i (rename_alloc_prev_producer_wb_port),
       .cancel_valid_o          (rename_cancel_valid),
       .cancel_tag_o            (rename_cancel_tag),
       .cancel_rd_o             (rename_cancel_rd),
       .cancel_rd_is_fpr_o      (rename_cancel_rd_is_fpr),
       .cancel_restore_valid_o  (rename_cancel_prev_producer_valid),
       .cancel_restore_tag_o    (rename_cancel_prev_producer_tag),
+      .cancel_restore_wb_port_o(rename_cancel_prev_producer_wb_port),
       .rvfi_issue_pointer_o,
       .rvfi_commit_pointer_o
   );
@@ -279,6 +288,9 @@ module issue_stage
             unknown: decoded_ready_time.unknown || decoded_instr_i[i].ex.valid,
             count: decoded_ready_time.count
         };
+    assign rename_alloc_wb_port[i] = WbPortBits'(ariane_pkg::producer_wb_port(
+        decoded_instr_i[i].fu, use_alu2_iro[i]
+    ));
     assign rename_rs[i][0] = issue_instr_sb_iro[i].rs1;
     assign rename_rs[i][1] = issue_instr_sb_iro[i].rs2;
     assign rename_rs[i][2] = issue_instr_sb_iro[i].result[ariane_pkg::REG_ADDR_SIZE-1:0];
@@ -308,30 +320,35 @@ module issue_stage
       .clk_i,
       .rst_ni,
       .flush_i,
-      .alloc_valid_i               (rename_alloc_valid),
-      .alloc_tag_i                 (rename_alloc_tag),
-      .alloc_rd_i                  (rename_alloc_rd),
-      .alloc_rd_is_fpr_i           (rename_alloc_rd_is_fpr),
-      .alloc_ready_time_i          (rename_alloc_ready_time),
-      .alloc_prev_producer_valid_o (rename_alloc_prev_producer_valid),
-      .alloc_prev_producer_tag_o   (rename_alloc_prev_producer_tag),
-      .rs_i                        (rename_rs),
-      .rs_is_fpr_i                 (rename_rs_is_fpr),
-      .rs_producer_valid_o         (rename_rs_producer_valid),
-      .rs_producer_tag_o           (rename_rs_producer_tag),
-      .rs_producer_ready_o         (rename_rs_producer_ready),
-      .rs_producer_unknown_o       (rename_rs_producer_unknown),
-      .cancel_valid_i              (rename_cancel_valid),
-      .cancel_tag_i                (rename_cancel_tag),
-      .cancel_rd_i                 (rename_cancel_rd),
-      .cancel_rd_is_fpr_i          (rename_cancel_rd_is_fpr),
-      .cancel_prev_producer_valid_i(rename_cancel_prev_producer_valid),
-      .cancel_prev_producer_tag_i  (rename_cancel_prev_producer_tag),
-      .still_issued_i              (fwd.still_issued),
-      .commit_valid_i              (rename_commit_valid),
-      .commit_tag_i                (rename_commit_tag),
-      .commit_rd_i                 (rename_commit_rd),
-      .commit_rd_is_fpr_i          (rename_commit_rd_is_fpr)
+      .alloc_valid_i                 (rename_alloc_valid),
+      .alloc_tag_i                   (rename_alloc_tag),
+      .alloc_rd_i                    (rename_alloc_rd),
+      .alloc_rd_is_fpr_i             (rename_alloc_rd_is_fpr),
+      .alloc_ready_time_i            (rename_alloc_ready_time),
+      .alloc_prev_producer_valid_o   (rename_alloc_prev_producer_valid),
+      .alloc_prev_producer_tag_o     (rename_alloc_prev_producer_tag),
+      .alloc_prev_producer_wb_port_o (rename_alloc_prev_producer_wb_port),
+      .rs_i                          (rename_rs),
+      .rs_is_fpr_i                   (rename_rs_is_fpr),
+      .rs_producer_valid_o           (rename_rs_producer_valid),
+      .rs_producer_tag_o             (rename_rs_producer_tag),
+      .rs_producer_ready_o           (rename_rs_producer_ready),
+      .rs_producer_unknown_o         (rename_rs_producer_unknown),
+      .alloc_wb_port_i               (rename_alloc_wb_port),
+      .rs_producer_wb_port_o         (rename_rs_producer_wb_port),
+      .rs_producer_in_rob_o          (rename_rs_producer_in_rob),
+      .cancel_valid_i                (rename_cancel_valid),
+      .cancel_tag_i                  (rename_cancel_tag),
+      .cancel_rd_i                   (rename_cancel_rd),
+      .cancel_rd_is_fpr_i            (rename_cancel_rd_is_fpr),
+      .cancel_prev_producer_valid_i  (rename_cancel_prev_producer_valid),
+      .cancel_prev_producer_tag_i    (rename_cancel_prev_producer_tag),
+      .cancel_prev_producer_wb_port_i(rename_cancel_prev_producer_wb_port),
+      .still_issued_i                (fwd.still_issued),
+      .commit_valid_i                (rename_commit_valid),
+      .commit_tag_i                  (rename_commit_tag),
+      .commit_rd_i                   (rename_commit_rd),
+      .commit_rd_is_fpr_i            (rename_commit_rd_is_fpr)
   );
 
   // ---------------------------------------------------------
@@ -364,6 +381,9 @@ module issue_stage
       .rs_producer_tag_i       (rename_rs_producer_tag),
       .rs_producer_ready_i     (rename_rs_producer_ready),
       .rs_producer_unknown_i   (rename_rs_producer_unknown),
+      .rs_producer_wb_port_i   (rename_rs_producer_wb_port),
+      .rs_producer_in_rob_i    (rename_rs_producer_in_rob),
+      .use_alu2_o              (use_alu2_iro),
       .fu_data_o               (fu_data_o),
       .alu_bypass_o            (alu_bypass_o),
       .rs1_forwarding_o        (rs1_forwarding_o),
@@ -419,12 +439,15 @@ module issue_stage
 `ifdef INC_ASSERT
   // Result of each ROB entry can be forwarded: completed without exception, or on the result bus
   logic [CVA6Cfg.NR_SB_ENTRIES-1:0] reference_result_available;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0][CVA6Cfg.XLEN-1:0] reference_result;
 
   always_comb begin : reference_result_available_comb
     reference_result_available = fwd.result_valid;
+    reference_result = fwd.result;
     for (int unsigned k = 0; k < CVA6Cfg.NrWbPorts; k++) begin
       if (fwd.result_bus[k].valid && !fwd.result_bus[k].ex.valid) begin
         reference_result_available[fwd.result_bus[k].tag] = 1'b1;
+        reference_result[fwd.result_bus[k].tag] = fwd.result_bus[k].value;
       end
     end
   end
@@ -502,6 +525,20 @@ module issue_stage
               i,
               j + 1,
               table_tag
+              ))
+
+      // The operand selected from the producer's port or the ROB equals the one the tag search
+      // over the result bus and the ROB results gives; case equality, as load data may be X
+      `ASSERT(ForwardValue_A,
+              issue_instr_valid_sb_iro[i] && table_valid && reference_result_available[table_tag] |->
+                  (i_issue_read_operands.rs_value[i][j] === reference_result[table_tag]),
+              clk_i, !rst_ni, $sformatf(
+              "[issue_read_operands] slot %0d rs%0d: entry %0d selected %0h, expected %0h",
+              i,
+              j + 1,
+              table_tag,
+              i_issue_read_operands.rs_value[i][j],
+              reference_result[table_tag]
               ))
     end
   end
