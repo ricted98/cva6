@@ -162,6 +162,18 @@ module rob #(
   logic [CVA6Cfg.NrCommitPorts-1:0][TagBits-1:0] commit_pointer_d, commit_pointer_q;
   logic [$clog2(CVA6Cfg.NrCommitPorts):0] num_commit;
 
+  // Mispredict recovery: the entries younger than the branch are cancelled at once, then the
+  // walk restores their rename-table bindings one per cycle, youngest first
+  logic walk_active;  // a binding is restored this cycle
+  logic walk_active_d;  // the walk goes on after this cycle
+  logic walk_active_q;
+  logic [TagBits-1:0] walk_pointer_d;  // next entry to restore
+  logic [TagBits-1:0] walk_pointer_q;
+  logic [TagBits-1:0] walk_last_d;  // oldest entry to restore, after the branch
+  logic [TagBits-1:0] walk_last_q;
+  logic [TagBits-1:0] walk_entry;  // entry restored this cycle
+  logic [TagBits-1:0] speculative_distance;  // entries allocated after the branch
+
   // Entry as the commit stage and the forwarding logic see it
   function automatic scoreboard_entry_t to_scoreboard_entry(rob_entry_t entry,
                                                             logic [TagBits-1:0] tag);
@@ -189,13 +201,40 @@ module rob #(
   // Rename support //
   ////////////////////
 
-  assign cancel_valid_o = CVA6Cfg.SpeculativeSb && bmiss && (after_flu_wb != issue_pointer[0]);
-  assign cancel_tag_o = after_flu_wb;
-  assign cancel_rd_o = entry_q[after_flu_wb].instr.rd;
-  assign cancel_rd_is_fpr_o = entry_q[after_flu_wb].rename.rd_is_fpr;
-  assign cancel_restore_valid_o = entry_q[after_flu_wb].rename.prev_producer_valid;
-  assign cancel_restore_tag_o = entry_q[after_flu_wb].rename.prev_producer_tag;
-  assign cancel_restore_wb_port_o = entry_q[after_flu_wb].rename.prev_producer_wb_port;
+  always_comb begin : walk_comb
+    walk_active    = 1'b0;
+    walk_entry     = walk_pointer_q;
+    walk_active_d  = walk_active_q;
+    walk_pointer_d = walk_pointer_q;
+    walk_last_d    = walk_last_q;
+
+    if (!walk_active_q) begin
+      if (CVA6Cfg.SpeculativeSb && bmiss && (after_flu_wb != issue_pointer[0])) begin
+        walk_active    = 1'b1;
+        walk_entry     = TagBits'(issue_pointer[0] - 1'b1);
+        walk_pointer_d = TagBits'(issue_pointer[0] - 2'd2);
+        walk_last_d    = after_flu_wb;
+        walk_active_d  = (after_flu_wb != walk_entry);
+      end
+    end else begin
+      walk_active    = 1'b1;
+      walk_pointer_d = TagBits'(walk_pointer_q - 1'b1);
+      walk_active_d  = (walk_pointer_q != walk_last_q);
+    end
+
+    if (flush_i) begin
+      walk_active_d = 1'b0;
+    end
+  end
+
+  // The entry the walk restores goes to the rename table's cancel port
+  assign cancel_valid_o           = walk_active;
+  assign cancel_tag_o             = walk_entry;
+  assign cancel_rd_o              = entry_q[walk_entry].instr.rd;
+  assign cancel_rd_is_fpr_o       = entry_q[walk_entry].rename.rd_is_fpr;
+  assign cancel_restore_valid_o   = entry_q[walk_entry].rename.prev_producer_valid;
+  assign cancel_restore_tag_o     = entry_q[walk_entry].rename.prev_producer_tag;
+  assign cancel_restore_wb_port_o = entry_q[walk_entry].rename.prev_producer_wb_port;
 
   ///////////////
   // Occupancy //
@@ -222,7 +261,10 @@ module rob #(
   always_comb begin : commit_ports
     for (int unsigned i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
       commit_instr_o[i] = to_scoreboard_entry(entry_q[commit_pointer_q[i]], commit_pointer_q[i]);
-      commit_drop_o[i]  = entry_q[commit_pointer_q[i]].state.cancelled;
+      commit_drop_o[i] = entry_q[commit_pointer_q[i]].state.cancelled;
+      // A cancelled entry is not dropped while the walk may still restore it
+      commit_instr_o[i].valid = entry_q[commit_pointer_q[i]].state.completed &&
+          !(entry_q[commit_pointer_q[i]].state.cancelled && walk_active);
     end
   end
 
@@ -236,8 +278,9 @@ module rob #(
     orig_instr_o  = orig_instr_i;
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
       issue_instr_o[i].trans_id = issue_pointer[i];
-      issue_instr_valid_o[i]    = decoded_instr_valid_i[i] && !issue_full[i];
-      decoded_instr_ack_o[i]    = issue_ack_i[i] && !issue_full[i];
+      // No issue while the walk restores the rename table
+      issue_instr_valid_o[i]    = decoded_instr_valid_i[i] && !issue_full[i] && !walk_active_q;
+      decoded_instr_ack_o[i]    = issue_ack_i[i] && !issue_full[i] && !walk_active_q;
     end
   end
 
@@ -334,12 +377,16 @@ module rob #(
       end
     end
 
-    // Cancel
-    if (cancel_valid_o) begin
-      entry_d[after_flu_wb].state.cancelled = 1'b1;
-      // A cancelled multiplication is aborted and never writes back: complete it for the drop
-      if (entry_q[after_flu_wb].instr.fu == ariane_pkg::MULT) begin
-        entry_d[after_flu_wb].state.completed = 1'b1;
+    // Cancel: in the resolve cycle, every entry from after_flu_wb to issue_pointer[0] - 1
+    if (walk_active && !walk_active_q) begin
+      for (int unsigned i = 0; i < NumEntries; i++) begin
+        if (TagBits'(TagBits'(i) - after_flu_wb) < speculative_distance) begin
+          entry_d[i].state.cancelled = 1'b1;
+          // A cancelled multiplication is aborted and never writes back: complete it for the drop
+          if (entry_q[i].instr.fu == ariane_pkg::MULT) begin
+            entry_d[i].state.completed = 1'b1;
+          end
+        end
       end
     end
 
@@ -384,6 +431,8 @@ module rob #(
 
   assign issue_pointer_d = flush_i ? '0 : issue_pointer[num_issue];
 
+  assign speculative_distance = TagBits'(issue_pointer[0] - after_flu_wb);
+
   ////////////////
   // Forwarding //
   ////////////////
@@ -405,10 +454,16 @@ module rob #(
       entry_q          <= '0;
       commit_pointer_q <= '0;
       issue_pointer_q  <= '0;
+      walk_active_q    <= 1'b0;
+      walk_pointer_q   <= '0;
+      walk_last_q      <= '0;
     end else begin
       entry_q          <= entry_d;
       commit_pointer_q <= commit_pointer_d;
       issue_pointer_q  <= issue_pointer_d;
+      walk_active_q    <= walk_active_d;
+      walk_pointer_q   <= walk_pointer_d;
+      walk_last_q      <= walk_last_d;
     end
   end
 
@@ -461,6 +516,9 @@ module rob #(
   for (genvar i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin : gen_assert_commit
     `ASSERT(CommitCompleted_A, commit_ack_i[i] |-> commit_instr_o[i].valid, clk_i, !rst_ni,
             "[rob] commit acknowledged but the instruction is not completed")
+    `ASSERT(NoDropDuringWalk_A,
+            walk_active && commit_ack_i[i] |-> !entry_q[commit_pointer_q[i]].state.cancelled, clk_i,
+            !rst_ni, "[rob] cancelled entry dropped during the walk")
   end
 
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_assert_issue
@@ -485,5 +543,14 @@ module rob #(
                 (entry_q[i].instr.rd == '0) || entry_q[i].ex.valid,
             clk_i, !rst_ni, "[rob] an entry without a unit has a destination register")
   end
+
+  // Mispredict recovery
+  `ASSERT(NoAllocDuringWalk_A, walk_active |-> (allocate == '0), clk_i, !rst_ni,
+          "[rob] allocation during the walk")
+  `ASSERT(FlushStopsWalk_A, flush_i |=> !walk_active_q, clk_i, !rst_ni,
+          "[rob] walk still running after a flush")
+  `ASSERT(NoMispredictDuringWalk_A, walk_active_q |-> !bmiss, clk_i, !rst_ni,
+          "[rob] mispredict during the walk")
+  `COVER(LongWalk_C, walk_active_q, clk_i, !rst_ni)
 
 endmodule
