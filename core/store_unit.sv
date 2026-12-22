@@ -42,6 +42,8 @@ module store_unit
     output logic pop_st_o,
     // Instruction commit - COMMIT_STAGE
     input logic commit_i,
+    // The committed store is cancelled: discard it - COMMIT_STAGE
+    input logic commit_drop_i,
     // Commit queue is ready to accept another commit request - COMMIT_STAGE
     output logic commit_ready_o,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
@@ -324,6 +326,7 @@ module store_unit
       .page_offset_i,
       .page_offset_matches_o,
       .commit_i,
+      .commit_drop_i,
       .commit_ready_o,
       .ready_o              (store_buffer_ready),
       .valid_i              (store_buffer_valid),

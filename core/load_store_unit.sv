@@ -456,6 +456,7 @@ module load_store_unit
       .lsu_ctrl_i(lsu_ctrl),
       .pop_st_o  (pop_st),
       .commit_i,
+      .commit_drop_i,
       .commit_ready_o,
       .amo_valid_commit_i,
       .mbe_i     (mbe_i),

@@ -33,6 +33,7 @@ module store_buffer
     output logic         page_offset_matches_o, // the above input page offset matches -> let the store buffer drain
 
     input logic commit_i,  // commit the instruction which was placed there most recently
+    input logic commit_drop_i,  // the committed store is cancelled: discard it
     output logic commit_ready_o,  // commit queue is ready to accept another commit request
     output logic ready_o,  // the store queue is ready to accept a new request
                            // it is only ready if it can unconditionally commit the instruction, e.g.:
@@ -238,7 +239,7 @@ module store_buffer
         commit_status_cnt--;
       end
     end else if (speculative_queue_q[speculative_read_pointer_q].valid) begin
-      if (commit_i && (commit_write_pointer_q == speculative_read_pointer_q) && !inflight_full) begin
+      if (commit_i && !commit_drop_i && commit_status_cnt_q == '0 && !inflight_full) begin
         ypb_store_req_o.preq = ((!CVA6Cfg.StoreAckOnGrant || spec_is_cbo) && pending_rvalid_q) ? '0 : 1'b1;
         direct_req_from_speculative = 1'b1;
         if (ypb_store_rsp_i.pgnt) pending_rvalid_n = 1'b1;
@@ -249,7 +250,8 @@ module store_buffer
     // ignored; otherwise it waits for rvalid. A CBO always waits for rvalid.
 
     // shift the store request from the speculative buffer to the non-speculative
-    if (commit_i && !((((!CVA6Cfg.StoreAckOnGrant || spec_is_cbo) && ypb_store_rsp_i.rvalid) || (CVA6Cfg.StoreAckOnGrant && !spec_is_cbo && ypb_store_rsp_i.pgnt)) && direct_req_from_speculative)) begin
+    // A dropped store only leaves the speculative queue: it is neither sent nor shifted
+    if (commit_i && !commit_drop_i && !((((!CVA6Cfg.StoreAckOnGrant || spec_is_cbo) && ypb_store_rsp_i.rvalid) || (CVA6Cfg.StoreAckOnGrant && !spec_is_cbo && ypb_store_rsp_i.pgnt)) && direct_req_from_speculative)) begin
       commit_queue_n[commit_write_pointer_q] = speculative_queue_q[speculative_read_pointer_q];
       commit_write_pointer_n = commit_write_pointer_n + 1'b1;
       commit_status_cnt++;
@@ -442,6 +444,3 @@ module store_buffer
   else `ASSERT_ERROR("[Commit Queue] You are trying to commit a store although the buffer is full");
   //pragma translate_on
 endmodule
-
-
-

@@ -542,6 +542,9 @@ module rob #(
             entry_q[i].state.allocated && (entry_q[i].instr.fu == ariane_pkg::NONE) |->
                 (entry_q[i].instr.rd == '0) || entry_q[i].ex.valid,
             clk_i, !rst_ni, "[rob] an entry without a unit has a destination register")
+    `ASSERT(NoCancelledAmo_A,
+            entry_q[i].state.cancelled |-> !ariane_pkg::is_amo(entry_q[i].instr.op), clk_i, !rst_ni,
+            "[rob] a cancelled entry is an AMO")
   end
 
   // Mispredict recovery
