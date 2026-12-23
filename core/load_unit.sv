@@ -75,6 +75,8 @@ module load_unit
     input  logic          [         CVA6Cfg.PPNW-1:0] dtlb_ppn_i,
     // Page offset for address checking - STORE_UNIT
     output logic          [                     11:0] page_offset_o,
+    // Bytes read by the load, for address checking - STORE_UNIT
+    output logic          [   (CVA6Cfg.XLEN/8)-1:0] load_be_o,
     // Indicates if the page offset matches a store unit entry - STORE_UNIT
     input  logic                                      page_offset_matches_i,
     // Store buffer is empty - STORE_UNIT
@@ -231,6 +233,7 @@ module load_unit
 
   // page offset is defined as the lower 12 bits, feed through for address checker
   assign page_offset_o = lsu_ctrl_i.vaddr[11:0];
+  assign load_be_o = lsu_ctrl_i.be;
   // feed-through the virtual address for VA translation
   assign vaddr_o = lsu_ctrl_i.vaddr;
   assign hs_ld_st_inst_o = CVA6Cfg.RVH ? lsu_ctrl_i.hs_ld_st_inst : 1'b0;

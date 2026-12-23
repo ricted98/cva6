@@ -76,6 +76,8 @@ module store_unit
     input logic dtlb_hit_i,
     // Address to be checked - load_unit
     input logic [11:0] page_offset_i,
+    // Bytes read by the load to be checked - load_unit
+    input logic [(CVA6Cfg.XLEN/8)-1:0] load_be_i,
     // Address check result - load_unit
     output logic page_offset_matches_o,
     // Store cache response - DCACHE
@@ -324,6 +326,7 @@ module store_unit
       .no_st_pending_o,
       .store_buffer_empty_o,
       .page_offset_i,
+      .load_be_i,
       .page_offset_matches_o,
       .commit_i,
       .commit_drop_i,

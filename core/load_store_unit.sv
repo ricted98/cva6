@@ -253,6 +253,7 @@ module load_store_unit
   logic        [         CVA6Cfg.XLEN-1:0] st_result;
 
   logic        [                     11:0] page_offset;
+  logic        [     (CVA6Cfg.XLEN/8)-1:0] load_be;
   logic                                    page_offset_matches;
 
   exception_t                              misaligned_exception;
@@ -476,6 +477,7 @@ module load_store_unit
       .dtlb_hit_i           (dtlb_hit),
       // Load Unit
       .page_offset_i        (page_offset),
+      .load_be_i            (load_be),
       .page_offset_matches_o(page_offset_matches),
       // to memory arbiter
       .ypb_amo_req_o        (ypb_amo_req_o),
@@ -522,6 +524,7 @@ module load_store_unit
       .dtlb_ppn_i           (dtlb_ppn),
       // to store unit
       .page_offset_o        (page_offset),
+      .load_be_o            (load_be),
       .page_offset_matches_i(page_offset_matches),
       .store_buffer_empty_i (store_buffer_empty),
       .commit_tran_id_i,

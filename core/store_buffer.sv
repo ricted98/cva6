@@ -30,6 +30,7 @@ module store_buffer
     output logic         store_buffer_empty_o, // there is no store pending in neither the speculative unit or the non-speculative queue
 
     input  logic [11:0]  page_offset_i,         // check for the page offset (the last 12 bit if the current load matches them)
+    input  logic [(CVA6Cfg.XLEN/8)-1:0] load_be_i,  // bytes read by the current load
     output logic         page_offset_matches_o, // the above input page offset matches -> let the store buffer drain
 
     input logic commit_i,  // commit the instruction which was placed there most recently
@@ -85,15 +86,16 @@ module store_buffer
   // ------------------------------------
   // Between its grant and its acknowledge a store is held by neither queue, so
   // page_offset_matches_o would not report it and a colliding load could read
-  // stale data. The page offsets of those stores are kept here and reported,
-  // the page offset being what the load unit compares and what address
-  // translation leaves unchanged. A depth of 0 generates none of this and
+  // stale data. The page offsets and byte enables of those stores are kept here
+  // and reported, the page offset being what the load unit compares and what
+  // address translation leaves unchanged. A depth of 0 generates none of this and
   // leaves a store done on its grant.
   localparam int unsigned DEPTH_INFLIGHT =
       CVA6Cfg.NrStoreInFlight > 0 ? CVA6Cfg.NrStoreInFlight : 1;
   localparam int unsigned INFLIGHT_CNT_W = $clog2(DEPTH_INFLIGHT + 1);
 
   logic [11:3] inflight_offset_q[DEPTH_INFLIGHT-1:0];
+  logic [(CVA6Cfg.XLEN/8)-1:0] inflight_be_q[DEPTH_INFLIGHT-1:0];
   logic inflight_valid_q[DEPTH_INFLIGHT-1:0];
   logic [INFLIGHT_CNT_W-1:0] inflight_cnt_q;
   logic inflight_matches;
@@ -275,11 +277,13 @@ module store_buffer
   //
   // checks if the requested load is in the store buffer
   // page offsets are virtually and physically the same
-  // A normal store only conflicts with a load to the same 8-byte word.
+  // A normal store only conflicts with a load that reads a byte it writes.
   // Cache-block operations act on the whole cache block, so a younger load
   // must also wait when it addresses a different word in the same block.
   function automatic logic load_matches_entry(input logic [11:0] load_page_offset,
+                                              input logic [(CVA6Cfg.XLEN/8)-1:0] load_be,
                                               input logic [CVA6Cfg.PLEN-1:0] entry_address,
+                                              input logic [(CVA6Cfg.XLEN/8)-1:0] entry_be,
                                               input ariane_pkg::fu_op entry_cbo_op);
     if (CVA6Cfg.RVZiCbom && (entry_cbo_op inside {
           ariane_pkg::CBO_CLEAN,
@@ -290,7 +294,7 @@ module store_buffer
              entry_address[11:CVA6Cfg.DCACHE_OFFSET_WIDTH];
     end
 
-    return load_page_offset[11:3] == entry_address[11:3];
+    return (load_page_offset[11:3] == entry_address[11:3]) && |(load_be & entry_be);
   endfunction
 
   always_comb begin : address_checker
@@ -300,7 +304,11 @@ module store_buffer
     for (int unsigned i = 0; i < DEPTH_COMMIT; i++) begin
       // Check if the page offset matches and whether the entry is valid, for the commit queue
       if (commit_queue_q[i].valid && load_matches_entry(
-              page_offset_i, commit_queue_q[i].address, commit_queue_q[i].cbo_op
+              page_offset_i,
+              load_be_i,
+              commit_queue_q[i].address,
+              commit_queue_q[i].be,
+              commit_queue_q[i].cbo_op
           )) begin
         page_offset_matches_o = 1'b1;
         break;
@@ -310,14 +318,20 @@ module store_buffer
     for (int unsigned i = 0; i < DEPTH_SPEC; i++) begin
       // do the same for the speculative queue
       if (speculative_queue_q[i].valid && load_matches_entry(
-              page_offset_i, speculative_queue_q[i].address, speculative_queue_q[i].cbo_op
+              page_offset_i,
+              load_be_i,
+              speculative_queue_q[i].address,
+              speculative_queue_q[i].be,
+              speculative_queue_q[i].cbo_op
           )) begin
         page_offset_matches_o = 1'b1;
         break;
       end
     end
     // or it matches with the entry we are currently putting into the queue
-    if (valid_without_flush_i && load_matches_entry(page_offset_i, paddr_i, cbo_op_i)) begin
+    if (valid_without_flush_i && load_matches_entry(
+            page_offset_i, load_be_i, paddr_i, be_i, cbo_op_i
+        )) begin
       page_offset_matches_o = 1'b1;
     end
     // or with a store that was granted but not acknowledged yet
@@ -343,7 +357,8 @@ module store_buffer
     always_comb begin : inflight_checker
       inflight_matches = 1'b0;
       for (int unsigned i = 0; i < DEPTH_INFLIGHT; i++) begin
-        if (inflight_valid_q[i] && (inflight_offset_q[i] == page_offset_i[11:3])) begin
+        if (inflight_valid_q[i] && (inflight_offset_q[i] == page_offset_i[11:3]) &&
+            |(inflight_be_q[i] & load_be_i)) begin
           inflight_matches = 1'b1;
         end
       end
@@ -352,6 +367,7 @@ module store_buffer
     always_ff @(posedge clk_i or negedge rst_ni) begin : p_inflight
       if (~rst_ni) begin
         inflight_offset_q <= '{default: 0};
+        inflight_be_q     <= '{default: 0};
         inflight_valid_q  <= '{default: 0};
         inflight_cnt_q    <= '0;
       end else begin
@@ -359,6 +375,7 @@ module store_buffer
           // oldest entry acknowledged: shift the queue down
           for (int unsigned i = 0; i < DEPTH_INFLIGHT - 1; i++) begin
             inflight_offset_q[i] <= inflight_offset_q[i+1];
+            inflight_be_q[i]     <= inflight_be_q[i+1];
             inflight_valid_q[i]  <= inflight_valid_q[i+1];
           end
           inflight_valid_q[DEPTH_INFLIGHT-1] <= 1'b0;
@@ -369,6 +386,7 @@ module store_buffer
             if (INFLIGHT_CNT_W'(i) == (pop ? inflight_cnt_q - 1 : inflight_cnt_q)) begin
               // the address handed to the bus, not the one being enqueued
               inflight_offset_q[i] <= ypb_store_req_o.paddr[11:3];
+              inflight_be_q[i]     <= ypb_store_req_o.be;
               inflight_valid_q[i]  <= 1'b1;
             end
           end
@@ -381,6 +399,7 @@ module store_buffer
     assign inflight_full = 1'b0;
     always_comb begin
       inflight_offset_q = '{default: 0};
+      inflight_be_q     = '{default: 0};
       inflight_valid_q  = '{default: 0};
       inflight_cnt_q    = '0;
     end

@@ -32,9 +32,11 @@ module store_buffer_cbo_hazard_test;
   logic store_buffer_empty;
 
   logic [11:0] page_offset = '0;
+  logic [(Cfg.XLEN/8)-1:0] load_be = '1;
   logic page_offset_matches;
 
   logic commit = 1'b0;
+  logic commit_drop = 1'b0;
   logic commit_ready;
   logic ready;
 
@@ -63,8 +65,10 @@ module store_buffer_cbo_hazard_test;
       .no_st_pending_o(no_st_pending),
       .store_buffer_empty_o(store_buffer_empty),
       .page_offset_i(page_offset),
+      .load_be_i(load_be),
       .page_offset_matches_o(page_offset_matches),
       .commit_i(commit),
+      .commit_drop_i(commit_drop),
       .commit_ready_o(commit_ready),
       .ready_o(ready),
       .valid_i(valid),
@@ -83,12 +87,13 @@ module store_buffer_cbo_hazard_test;
 
     flush = 1'b0;
     page_offset = '0;
+    load_be = '1;
     commit = 1'b0;
     valid = 1'b0;
     valid_without_flush = 1'b0;
     paddr = '0;
     data = '0;
-    be = '0;
+    be = '1;
     data_size = '0;
     cbo_op = ariane_pkg::CBO_NONE;
     req_port_i = '0;
@@ -175,6 +180,52 @@ module store_buffer_cbo_hazard_test;
     check_expected_offsets(is_cbo, description);
   endtask
 
+  // Every load against every store, both naturally aligned and within the same 8-byte word: the load
+  // is held exactly when they share a byte.
+  localparam int unsigned NrBytes = Cfg.XLEN / 8;
+
+  function automatic logic [NrBytes-1:0] byte_enable(input int unsigned first,
+                                                     input int unsigned size);
+    return NrBytes'((1 << size) - 1) << first;
+  endfunction
+
+  task automatic check_load_bytes(input logic [NrBytes-1:0] store_be, input string description);
+    for (int unsigned size = 1; size <= NrBytes; size *= 2) begin
+      for (int unsigned first = 0; first < NrBytes; first += size) begin
+        load_be = byte_enable(first, size);
+        check_match(SAME_ADDRESS + 12'(first), |(load_be & store_be), $sformatf(
+                    "%s, store be %b, load be %b", description, store_be, load_be));
+        check_match(SAME_BLOCK_OTHER_WORD + 12'(first), 1'b0, $sformatf(
+                    "%s, load be %b in the other word", description, load_be));
+      end
+    end
+    load_be = '1;
+  endtask
+
+  task automatic test_store_bytes();
+    for (int unsigned size = 1; size <= NrBytes; size *= 2) begin
+      for (int unsigned first = 0; first < NrBytes; first += size) begin
+        reset_dut();
+        be = byte_enable(first, size);
+        paddr = BASE_ADDR + first;
+        valid_without_flush = 1'b1;
+        check_load_bytes(be, "current entry");
+        valid_without_flush = 1'b0;
+
+        reset_dut();
+        be = byte_enable(first, size);
+        push_speculative_entry(ariane_pkg::CBO_NONE);
+        check_load_bytes(be, "speculative queue");
+
+        commit = 1'b1;
+        @(posedge clk);
+        #1;
+        commit = 1'b0;
+        check_load_bytes(be, "commit queue");
+      end
+    end
+  endtask
+
   initial begin
     if (Cfg.DCACHE_LINE_WIDTH != 128) begin
       $fatal(1, "Regression expects a 128-bit/16-byte D-cache line, got %0d bits",
@@ -185,7 +236,9 @@ module store_buffer_cbo_hazard_test;
       $fatal(1, "Regression expects DCACHE_OFFSET_WIDTH=4, got %0d", Cfg.DCACHE_OFFSET_WIDTH);
     end
 
-    // Ordinary stores must retain the existing 8-byte hazard granularity.
+    // Ordinary stores only hold a load that reads a byte they write.
+    test_store_bytes();
+
     test_current_entry(ariane_pkg::CBO_NONE, 1'b0, "ordinary store/current entry");
 
     test_speculative_entry(ariane_pkg::CBO_NONE, 1'b0, "ordinary store/speculative queue");
