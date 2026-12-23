@@ -72,6 +72,8 @@ module rob #(
 
     // Result from branch unit - EX_STAGE
     input bp_resolve_t resolved_branch_i,
+    // Tag of the branch resolved - EX_STAGE
+    input logic [CVA6Cfg.TRANS_ID_BITS-1:0] resolved_trans_id_i,
     // Result bus, one port per writing unit - EX_STAGE
     input result_bus_t [CVA6Cfg.NrWbPorts-1:0] result_bus_i,
     // Cvxif we for writeback - EX_STAGE
@@ -158,7 +160,7 @@ module rob #(
   logic [                     1:0][NumEntries/2-1:0] allocated_by_parity;
   logic [CVA6Cfg.NrIssuePorts-1:0]                   allocate;
   logic                                              bmiss;
-  logic [             TagBits-1:0]                   after_flu_wb;
+  logic [             TagBits-1:0]                   after_branch;
   logic [CVA6Cfg.NrIssuePorts-1:0]                   num_issue;
   logic [TagBits-1:0] issue_pointer_d, issue_pointer_q;
   logic [CVA6Cfg.NrIssuePorts:0][TagBits-1:0] issue_pointer;
@@ -212,12 +214,12 @@ module rob #(
     walk_last_d    = walk_last_q;
 
     if (!walk_active_q) begin
-      if (CVA6Cfg.SpeculativeSb && bmiss && (after_flu_wb != issue_pointer[0])) begin
+      if (CVA6Cfg.SpeculativeSb && bmiss && (after_branch != issue_pointer[0])) begin
         walk_active    = 1'b1;
         walk_entry     = TagBits'(issue_pointer[0] - 1'b1);
         walk_pointer_d = TagBits'(issue_pointer[0] - 2'd2);
-        walk_last_d    = after_flu_wb;
-        walk_active_d  = (after_flu_wb != walk_entry);
+        walk_last_d    = after_branch;
+        walk_active_d  = (after_branch != walk_entry);
       end
     end else begin
       walk_active    = 1'b1;
@@ -382,10 +384,10 @@ module rob #(
       end
     end
 
-    // Cancel: in the resolve cycle, every entry from after_flu_wb to issue_pointer[0] - 1
+    // Cancel: in the resolve cycle, every entry from after_branch to issue_pointer[0] - 1
     if (walk_active && !walk_active_q) begin
       for (int unsigned i = 0; i < NumEntries; i++) begin
-        if (TagBits'(TagBits'(i) - after_flu_wb) < speculative_distance) begin
+        if (TagBits'(TagBits'(i) - after_branch) < speculative_distance) begin
           entry_d[i].state.cancelled = 1'b1;
           // A cancelled division is aborted and never writes back: complete it for the drop. A
           // multiplication writes back before its entry is free again.
@@ -422,7 +424,7 @@ module rob #(
   //////////////
 
   assign bmiss = resolved_branch_i.is_mispredict;
-  assign after_flu_wb = result_bus_i[ariane_pkg::FLU_WB].tag + 1'b1;
+  assign after_branch = resolved_trans_id_i + 1'b1;
 
   if (CVA6Cfg.NrCommitPorts == 2) begin : gen_num_commit_two
     assign num_commit = commit_ack_i[1] + commit_ack_i[0];
@@ -437,7 +439,7 @@ module rob #(
 
   assign issue_pointer_d = flush_i ? '0 : issue_pointer[num_issue];
 
-  assign speculative_distance = TagBits'(issue_pointer[0] - after_flu_wb);
+  assign speculative_distance = TagBits'(issue_pointer[0] - after_branch);
 
   ////////////////
   // Forwarding //
@@ -448,6 +450,7 @@ module rob #(
   for (genvar i = 0; i < NumEntries; i++) begin : gen_forward_entry
     assign fwd_o.result[i]       = entry_q[i].result;
     assign fwd_o.result_valid[i] = entry_q[i].state.completed && !entry_q[i].ex.valid;
+    assign fwd_o.faulted[i]      = entry_q[i].state.completed && entry_q[i].ex.valid;
     assign fwd_o.is_csr[i]       = entry_q[i].instr.fu == ariane_pkg::CSR;
   end
 
@@ -488,6 +491,7 @@ module rob #(
   `ASSERT_KNOWN(IssueValidKnown_A, issue_instr_valid_o)
   `ASSERT_KNOWN(StillIssuedKnown_A, fwd_o.still_issued)
   `ASSERT_KNOWN(ResultValidKnown_A, fwd_o.result_valid)
+  `ASSERT_KNOWN(FaultedKnown_A, fwd_o.faulted)
   `ASSERT_KNOWN(IsCsrKnown_A, fwd_o.is_csr)
   `ASSERT_KNOWN(CancelledEntriesKnown_A, cancelled_entries_o)
   `ASSERT_KNOWN(CancelValidKnown_A, cancel_valid_o)

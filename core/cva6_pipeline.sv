@@ -381,6 +381,7 @@ module cva6_pipeline
 
   branchpredict_sbe_t branch_predict_id_ex;
   logic resolve_branch_ex_id;
+  logic [CVA6Cfg.TRANS_ID_BITS-1:0] resolved_trans_id_ex_id;
   // LSU
   logic [CVA6Cfg.NrIssuePorts-1:0] lsu_valid_id_ex;
   logic lsu_ready_ex_id;
@@ -411,6 +412,7 @@ module cva6_pipeline
   logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_id_ex;
   // Late unit
   logic late_ready_ex_id;
+  logic late_branch_ready_ex_id;
   logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_id_ex;
   logic late_load_operand_id_ex;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_id_ex;
@@ -843,6 +845,7 @@ CVA6Cfg.NrCommitPorts
       .alu2_valid_o            (alu2_valid_id_ex),
       // Late unit
       .late_ready_i            (late_ready_ex_id),
+      .late_branch_ready_i     (late_branch_ready_ex_id),
       .late_valid_o            (late_valid_id_ex),
       .late_load_operand_o     (late_load_operand_id_ex),
       .late_load_tag_o         (late_load_tag_id_ex),
@@ -865,6 +868,7 @@ CVA6Cfg.NrCommitPorts
       .x_transaction_rejected_o(x_transaction_rejected),
       // Commit
       .resolved_branch_i       (resolved_branch),
+      .resolved_trans_id_i     (resolved_trans_id_ex_id),
       .result_bus_i            (result_bus_ex_id),
       .x_we_i                  (x_we_ex_id),
       .x_rd_i                  (x_rd_ex_id),
@@ -945,6 +949,7 @@ CVA6Cfg.NrCommitPorts
       .branch_predict_i(branch_predict_id_ex),  // branch predict to ex
       .resolved_branch_o(resolved_branch),
       .resolve_branch_o(resolve_branch_ex_id),
+      .resolved_trans_id_o(resolved_trans_id_ex_id),
       // CSR
       .csr_valid_i(csr_valid_id_ex),
       .csr_addr_o(csr_addr_ex_csr),
@@ -993,6 +998,7 @@ CVA6Cfg.NrCommitPorts
       .late_load_operand_i     (late_load_operand_id_ex),
       .late_load_tag_i         (late_load_tag_id_ex),
       .late_ready_o            (late_ready_ex_id),
+      .late_branch_ready_o     (late_branch_ready_ex_id),
       .late_valid_o            (late_valid_ex_id),
       .late_trans_id_o         (late_trans_id_ex_id),
       .late_result_o           (late_result_ex_id),
@@ -1562,7 +1568,7 @@ CVA6Cfg.NrCommitPorts
       .csr_i(rvfi_csr),
       .irq_i(irq_i),
       .resolved_branch_i(resolved_branch),
-      .flu_trans_id_ex_id_i(flu_trans_id_ex_id),
+      .flu_trans_id_ex_id_i(resolved_trans_id_ex_id),
       .rvfi_probes_o(rvfi_probes_o)
 
   );

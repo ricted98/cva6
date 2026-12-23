@@ -109,6 +109,8 @@ module issue_read_operands
     output logic [CVA6Cfg.NrIssuePorts-1:0] use_alu2_o,
     // The late unit can take an op issued this cycle - EX_STAGE
     input logic late_ready_i,
+    // No late branch is unresolved next cycle - EX_STAGE
+    input logic late_branch_ready_i,
     // Late unit op is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_o,
     // Operand of the late op that comes from a load: 0 operand a, 1 operand b - EX_STAGE
@@ -396,6 +398,14 @@ module issue_read_operands
       fus_busy[0].late = 1'b1;
     end
 
+    // Behind an unresolved late branch: branches resolve in order, a cancelled CSR would keep the
+    // CSR buffer full, and a dropped AMO still runs at commit
+    if (!late_branch_ready_i) begin
+      fus_busy[0].ctrl_flow = 1'b1;
+      fus_busy[0].csr = 1'b1;
+      fus_busy[0].store |= is_amo(issue_instr_i[0].op);
+    end
+
     if (CVA6Cfg.SuperscalarEn) begin
 
       if (fpu_early_valid_i) begin
@@ -409,9 +419,17 @@ module issue_read_operands
       // Never issue CVXIF instruction on second issue port.
       fus_busy[CVA6Cfg.NrIssuePorts-1].cvxif = 1'b1;
 
+      if (!late_branch_ready_i) begin
+        fus_busy[CVA6Cfg.NrIssuePorts-1].store |= is_amo(issue_instr_i[CVA6Cfg.NrIssuePorts-1].op);
+      end
+
       unique case (issue_instr_i[0].fu)
         NONE: fus_busy[CVA6Cfg.NrIssuePorts-1].none = 1'b1;
         CTRL_FLOW: begin
+          // One op enters the late unit per cycle
+          if (use_late[0]) begin
+            fus_busy[CVA6Cfg.NrIssuePorts-1].late = 1'b1;
+          end
           if (CVA6Cfg.SpeculativeSb) begin
             // Issue speculative instruction, will be removed on BMISS
             fus_busy[CVA6Cfg.NrIssuePorts-1].alu = 1'b1;
@@ -486,7 +504,7 @@ module issue_read_operands
             fu_busy[i] = fus_busy[i].alu;
           end
         end
-        CTRL_FLOW: fu_busy[i] = fus_busy[i].ctrl_flow;
+        CTRL_FLOW: fu_busy[i] = fus_busy[i].ctrl_flow || (use_late[i] && fus_busy[i].late);
         CSR: fu_busy[i] = fus_busy[i].csr;
         MULT: fu_busy[i] = fus_busy[i].mult;
         LOAD: fu_busy[i] = fus_busy[i].load;
@@ -541,6 +559,7 @@ module issue_read_operands
 
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0][CVA6Cfg.XLEN-1:0] rs_value;  // operand value
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_written;  // unknown producer: written back
+  logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rs_faulted;  // unknown producer: ended with an exception
 
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_issue_port_fwd
     for (genvar j = 0; j < 3; j++) begin : gen_operand_fwd
@@ -553,6 +572,8 @@ module issue_read_operands
       assign on_port = port.valid && !port.ex.valid && (port.tag == tag);
 
       assign rs_written[i][j] = on_port || fwd_i.result_valid[tag];
+      assign rs_faulted[i][j] = (port.valid && port.ex.valid && (port.tag == tag)) ||
+          fwd_i.faulted[tag];
       assign rs_value[i][j] =
           // Producer with known latency without a valid result in the ROB
           (!rs_producer_unknown_i[i][j] && !rs_producer_in_rob_i[i][j]) ||
@@ -585,27 +606,36 @@ module issue_read_operands
 
   // ----------------------------------
   // Late unit steering
-  // An ALU op goes late when one operand waits for a load in flight and the other can be read now.
+  // An ALU op or a branch goes late when one operand waits for a load in flight and the other can
+  // be read now. It stays at issue if that load faulted: the late unit would wait forever.
   // ----------------------------------
 
   logic [CVA6Cfg.NrIssuePorts-1:0] rs1_waits_load, rs2_waits_load;  // written by a load in flight
   logic [CVA6Cfg.NrIssuePorts-1:0] rs1_readable, rs2_readable;  // read or forwarded this cycle
+  logic [CVA6Cfg.NrIssuePorts-1:0] late_op;  // the late unit can execute the op
   logic [CVA6Cfg.NrIssuePorts-1:0] late_blocked;  // the pairing of the slots keeps the op early
 
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_late_steering
-    // rs1 is operand a and rs2 operand b, unless the PC or an immediate replaces them
+    // The instructions behind a late branch issue before it resolves: only with SpeculativeSb
+    assign late_op[i] = ((issue_instr_i[i].fu == ALU) && is_late_op(issue_instr_i[i].op)) ||
+        (CVA6Cfg.SpeculativeSb && (issue_instr_i[i].fu == CTRL_FLOW) &&
+         (op_is_branch(issue_instr_i[i].op) || (issue_instr_i[i].op == JALR)) &&
+         !issue_instr_i[i].is_zcmt);
+
+    // rs1 is operand a and rs2 operand b, unless the PC or an immediate replaces them. The
+    // immediate of a branch is its target offset.
     assign rs1_waits_load[i] = rs1_has_raw[i] && !issue_instr_i[i].use_pc &&
         rs_producer_unknown_i[i][0] && (rs_producer_wb_port_i[i][0] == LOAD_WB) &&
-        !rs_written[i][0];
-    assign rs2_waits_load[i] = rs2_has_raw[i] && !issue_instr_i[i].use_imm &&
+        !rs_written[i][0] && !rs_faulted[i][0];
+    assign rs2_waits_load[i] = rs2_has_raw[i] &&
+        (!issue_instr_i[i].use_imm || op_is_branch(issue_instr_i[i].op)) &&
         rs_producer_unknown_i[i][1] && (rs_producer_wb_port_i[i][1] == LOAD_WB) &&
-        !rs_written[i][1];
+        !rs_written[i][1] && !rs_faulted[i][1];
 
     assign rs1_readable[i] = !rs1_has_raw[i] || rs1_valid[i];
     assign rs2_readable[i] = !rs2_has_raw[i] || rs2_valid[i];
 
-    assign use_late[i] = (issue_instr_i[i].fu == ALU) && is_late_op(issue_instr_i[i].op) &&
-        !issue_instr_i[i].ex.valid && !late_blocked[i] &&
+    assign use_late[i] = late_op[i] && !issue_instr_i[i].ex.valid && !late_blocked[i] &&
         ((rs1_waits_load[i] && rs2_readable[i]) || (rs2_waits_load[i] && rs1_readable[i]));
 
     assign load_operand[i] = rs2_waits_load[i];
@@ -827,7 +857,13 @@ module issue_read_operands
             end
           end
           CTRL_FLOW: begin
-            branch_valid_n[i] = 1'b1;
+            if (use_late[i]) begin
+              late_valid_d[i] = 1'b1;
+              late_load_operand_d = load_operand[i];
+              late_load_tag_d = load_tag[i];
+            end else begin
+              branch_valid_n[i] = 1'b1;
+            end
           end
           MULT: begin
             mult_valid_n[i] = 1'b1;

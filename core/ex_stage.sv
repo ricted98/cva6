@@ -81,6 +81,8 @@ module ex_stage
     output bp_resolve_t resolved_branch_o,
     // Signaling that we resolved the branch - ISSUE_STAGE
     output logic resolve_branch_o,
+    // Tag of the branch resolved - ISSUE_STAGE
+    output logic [CVA6Cfg.TRANS_ID_BITS-1:0] resolved_trans_id_o,
     // CSR instruction is valid - ISSUE_STAGE
     input logic [CVA6Cfg.NrIssuePorts-1:0] csr_valid_i,
     // CSR address to write - COMMIT_STAGE
@@ -159,6 +161,8 @@ module ex_stage
     input logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_i,
     // The late unit can take an op issued this cycle - ISSUE_STAGE
     output logic late_ready_o,
+    // No late branch is unresolved next cycle - ISSUE_STAGE
+    output logic late_branch_ready_o,
     // Late result is valid - ISSUE_STAGE
     output logic late_valid_o,
     // Tag of the late result - ISSUE_STAGE
@@ -374,6 +378,10 @@ module ex_stage
       .alu_branch_res_o(alu_branch_res)
   );
 
+  // Branches resolve in order, in the branch unit or in the late unit
+  bp_resolve_t early_resolved_branch, late_resolved_branch;
+  logic early_resolve_branch, late_branch_valid;
+
   // 2. Branch Unit (combinatorial)
   // we don't silence the branch unit as this is already critical and we do
   // not want to add another layer of logic
@@ -396,10 +404,14 @@ module ex_stage
       .branch_comp_res_i (alu_branch_res),
       .branch_result_o   (branch_result),
       .branch_predict_i,
-      .resolved_branch_o,
-      .resolve_branch_o,
+      .resolved_branch_o (early_resolved_branch),
+      .resolve_branch_o  (early_resolve_branch),
       .branch_exception_o(flu_exception_o)
   );
+
+  assign resolved_branch_o = late_branch_valid ? late_resolved_branch : early_resolved_branch;
+  assign resolve_branch_o = late_branch_valid || early_resolve_branch;
+  assign resolved_trans_id_o = late_branch_valid ? late_trans_id_o : one_cycle_data.trans_id;
 
   // 3. CSR (sequential)
   csr_buffer #(
@@ -443,7 +455,7 @@ module ex_stage
     flu_ready_o = csr_ready & mult_ready;
   end
 
-  // 3b. Late unit: ALU ops waiting for a load in flight
+  // 3b. Late unit: ALU ops and branches waiting for a load in flight
   fu_data_t late_data;
 
   always_comb begin
@@ -456,23 +468,34 @@ module ex_stage
   end
 
   late_unit #(
-      .CVA6Cfg  (CVA6Cfg),
-      .fu_data_t(fu_data_t)
+      .CVA6Cfg            (CVA6Cfg),
+      .fu_data_t          (fu_data_t),
+      .branchpredict_sbe_t(branchpredict_sbe_t),
+      .bp_resolve_t       (bp_resolve_t),
+      .exception_t        (exception_t)
   ) late_unit_i (
       .clk_i,
       .rst_ni,
       .flush_i,
-      .valid_i        (|late_valid_i),
-      .fu_data_i      (late_data),
-      .load_operand_i (late_load_operand_i),
-      .load_tag_i     (late_load_tag_i),
-      .ready_o        (late_ready_o),
-      .load_valid_i   (load_valid_o),
-      .load_trans_id_i(load_trans_id_o),
-      .load_result_i  (load_result_o),
-      .valid_o        (late_valid_o),
-      .trans_id_o     (late_trans_id_o),
-      .result_o       (late_result_o)
+      .v_i,
+      .debug_mode_i,
+      .valid_i          (|late_valid_i),
+      .fu_data_i        (late_data),
+      .load_operand_i   (late_load_operand_i),
+      .load_tag_i       (late_load_tag_i),
+      .ready_o          (late_ready_o),
+      .pc_i,
+      .instr_fragsize_m1_i,
+      .branch_predict_i,
+      .branch_ready_o   (late_branch_ready_o),
+      .load_valid_i     (load_valid_o),
+      .load_trans_id_i  (load_trans_id_o),
+      .load_result_i    (load_result_o),
+      .valid_o          (late_valid_o),
+      .trans_id_o       (late_trans_id_o),
+      .result_o         (late_result_o),
+      .branch_valid_o   (late_branch_valid),
+      .resolved_branch_o(late_resolved_branch)
   );
 
   // 4. Multiplication (Sequential)

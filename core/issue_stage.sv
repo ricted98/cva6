@@ -100,6 +100,8 @@ module issue_stage
     output logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_o,
     // The late unit can take an op issued this cycle - EX_STAGE
     input logic late_ready_i,
+    // No late branch is unresolved next cycle - EX_STAGE
+    input logic late_branch_ready_i,
     // Late unit op is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_o,
     // Operand of the late op that comes from a load: 0 operand a, 1 operand b - EX_STAGE
@@ -138,6 +140,8 @@ module issue_stage
     output logic x_transaction_rejected_o,
     // Result from branch unit - EX_STAGE
     input bp_resolve_t resolved_branch_i,
+    // Tag of the branch resolved - EX_STAGE
+    input logic [CVA6Cfg.TRANS_ID_BITS-1:0] resolved_trans_id_i,
     // Result bus, one port per writing unit - EX_STAGE
     input result_bus_t [CVA6Cfg.NrWbPorts-1:0] result_bus_i,
     // CVXIF write enable - EX_STAGE
@@ -185,6 +189,7 @@ module issue_stage
     result_bus_t [CVA6Cfg.NrWbPorts-1:0]                result_bus;
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0][CVA6Cfg.XLEN-1:0] result;
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   result_valid;
+    logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   faulted;
     logic [CVA6Cfg.NR_SB_ENTRIES-1:0]                   is_csr;
   } forwarding_t;
 
@@ -262,6 +267,7 @@ module issue_stage
       .issue_ack_i             (issue_ack_iro_sb),
       .fwd_o                   (fwd),
       .resolved_branch_i       (resolved_branch_i),
+      .resolved_trans_id_i,
       .result_bus_i,
       .x_we_i,
       .x_rd_i,
@@ -398,6 +404,7 @@ module issue_stage
       .rs_producer_in_rob_i    (rename_rs_producer_in_rob),
       .use_alu2_o              (use_alu2_iro),
       .late_ready_i,
+      .late_branch_ready_i,
       .late_valid_o,
       .late_load_operand_o,
       .late_load_tag_o,
@@ -522,10 +529,15 @@ module issue_stage
               reference_tag
               ))
 
-      `ASSERT(
-          RenameInFlight_A, table_valid |-> fwd.still_issued[table_tag], clk_i, !rst_ni, $sformatf(
-          "[rename_table] slot %0d rs%0d: binding to entry %0d, not in flight", i, j + 1, table_tag
-          ))
+      // The walk of a mispredict may leave bindings to cancelled entries, but nothing issues then
+      `ASSERT(RenameInFlight_A,
+              issue_instr_valid_sb_iro[i] && table_valid |-> fwd.still_issued[table_tag],
+              clk_i, !rst_ni, $sformatf(
+              "[rename_table] slot %0d rs%0d: binding to entry %0d, not in flight",
+              i,
+              j + 1,
+              table_tag
+              ))
 
       // A ready time at zero means the result can be forwarded, and a known one reaches zero
       // in the cycle the result becomes available
