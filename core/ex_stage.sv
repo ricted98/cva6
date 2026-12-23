@@ -149,6 +149,20 @@ module ex_stage
     output logic fpu_early_valid_o,
     // ALU2 instruction is valid - ISSUE_STAGE
     input logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_i,
+    // Late unit op is valid - ISSUE_STAGE
+    input logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_i,
+    // Operand of the late op that comes from a load: 0 operand a, 1 operand b - ISSUE_STAGE
+    input logic late_load_operand_i,
+    // Tag of that load - ISSUE_STAGE
+    input logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_i,
+    // The late unit can take an op issued this cycle - ISSUE_STAGE
+    output logic late_ready_o,
+    // Late result is valid - ISSUE_STAGE
+    output logic late_valid_o,
+    // Tag of the late result - ISSUE_STAGE
+    output logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_trans_id_o,
+    // Late result - ISSUE_STAGE
+    output logic [CVA6Cfg.XLEN-1:0] late_result_o,
     // CVXIF instruction is valid - ISSUE_STAGE
     input logic [CVA6Cfg.NrIssuePorts-1:0] x_valid_i,
     // CVXIF is ready - ISSUE_STAGE
@@ -426,6 +440,38 @@ module ex_stage
   always_comb begin
     flu_ready_o = csr_ready & mult_ready;
   end
+
+  // 3b. Late unit: ALU ops waiting for a load in flight
+  fu_data_t late_data;
+
+  always_comb begin
+    late_data = late_valid_i[0] ? fu_data_i[0] : '0;
+    if (CVA6Cfg.SuperscalarEn) begin
+      if (late_valid_i[CVA6Cfg.NrIssuePorts-1]) begin
+        late_data = fu_data_i[CVA6Cfg.NrIssuePorts-1];
+      end
+    end
+  end
+
+  late_unit #(
+      .CVA6Cfg  (CVA6Cfg),
+      .fu_data_t(fu_data_t)
+  ) late_unit_i (
+      .clk_i,
+      .rst_ni,
+      .flush_i,
+      .valid_i        (|late_valid_i),
+      .fu_data_i      (late_data),
+      .load_operand_i (late_load_operand_i),
+      .load_tag_i     (late_load_tag_i),
+      .ready_o        (late_ready_o),
+      .load_valid_i   (load_valid_o),
+      .load_trans_id_i(load_trans_id_o),
+      .load_result_i  (load_result_o),
+      .valid_o        (late_valid_o),
+      .trans_id_o     (late_trans_id_o),
+      .result_o       (late_result_o)
+  );
 
   // 4. Multiplication (Sequential)
   fu_data_t mult_data;

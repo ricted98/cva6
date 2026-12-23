@@ -408,6 +408,14 @@ module cva6_pipeline
   exception_t fpu_exception_ex_id;
   // ALU2
   logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_id_ex;
+  // Late unit
+  logic late_ready_ex_id;
+  logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_id_ex;
+  logic late_load_operand_id_ex;
+  logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_id_ex;
+  logic late_valid_ex_id;
+  logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_trans_id_ex_id;
+  logic [CVA6Cfg.XLEN-1:0] late_result_ex_id;
   // CSR
   logic [CVA6Cfg.NrIssuePorts-1:0] csr_valid_id_ex;
   logic csr_hs_ld_st_inst_ex;
@@ -725,6 +733,11 @@ CVA6Cfg.NrCommitPorts
   assign ex_ex_ex_id[FPU_WB]    = fpu_exception_ex_id;
   assign wt_valid_ex_id[FPU_WB] = fpu_valid_ex_id;
 
+  assign trans_id_ex_id[LATE_WB] = late_trans_id_ex_id;
+  assign wbdata_ex_id[LATE_WB]   = late_result_ex_id;
+  assign ex_ex_ex_id[LATE_WB]    = '0;
+  assign wt_valid_ex_id[LATE_WB] = late_valid_ex_id;
+
   always_comb begin : gen_cvxif_input_assignment
     x_compressed_ready = cvxif_resp_i.compressed_ready;
     x_compressed_resp  = cvxif_resp_i.compressed_resp;
@@ -827,6 +840,11 @@ CVA6Cfg.NrCommitPorts
       .fpu_rm_o                (fpu_rm_id_ex),
       // ALU2
       .alu2_valid_o            (alu2_valid_id_ex),
+      // Late unit
+      .late_ready_i            (late_ready_ex_id),
+      .late_valid_o            (late_valid_id_ex),
+      .late_load_operand_o     (late_load_operand_id_ex),
+      .late_load_tag_o         (late_load_tag_id_ex),
       // CSR
       .csr_valid_o             (csr_valid_id_ex),
       // CVXIF
@@ -967,6 +985,14 @@ CVA6Cfg.NrCommitPorts
       .fpu_exception_o         (fpu_exception_ex_id),
       // ALU2
       .alu2_valid_i            (alu2_valid_id_ex),
+      // Late unit
+      .late_valid_i            (late_valid_id_ex),
+      .late_load_operand_i     (late_load_operand_id_ex),
+      .late_load_tag_i         (late_load_tag_id_ex),
+      .late_ready_o            (late_ready_ex_id),
+      .late_valid_o            (late_valid_ex_id),
+      .late_trans_id_o         (late_trans_id_ex_id),
+      .late_result_o           (late_result_ex_id),
       .amo_valid_commit_i      (amo_valid_commit),
       // CoreV-X-Interface
       .x_valid_i               (x_issue_valid_id_ex),

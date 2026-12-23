@@ -202,8 +202,9 @@ package ariane_pkg;
   localparam STORE_WB = 1;
   localparam LOAD_WB = 2;
   localparam FPU_WB = 3;
-  localparam ACC_WB = 4;
-  localparam X_WB = 4;
+  localparam LATE_WB = 4;
+  localparam ACC_WB = 5;
+  localparam X_WB = 5;
 
   localparam EXC_OFF_RST = 8'h80;
 
@@ -551,8 +552,12 @@ package ariane_pkg;
   localparam ready_time_t READY_TIME_UNKNOWN = '{unknown: 1'b1, count: '0};
 
   // Write-back port of a producer: the second ALU shares the FPU port, the ALU, branch unit, CSR,
-  // multiplier and AES share the FLU port
-  function automatic int unsigned producer_wb_port(input fu_t fu, input logic use_alu2);
+  // multiplier and AES share the FLU port, an op in the late unit has its own port
+  function automatic int unsigned producer_wb_port(input fu_t fu, input logic use_alu2,
+                                                   input logic use_late);
+    if (use_late) begin
+      return LATE_WB;
+    end
     case (fu)
       LOAD: return LOAD_WB;
       STORE: return STORE_WB;
@@ -577,6 +582,24 @@ package ariane_pkg;
         return '{unknown: 1'b0, count: READY_COUNT_BITS'(1)};
       end
       default: return READY_TIME_UNKNOWN;
+    endcase
+  endfunction
+
+  // Op of the ALU (fu ALU) that the late unit executes
+  function automatic logic is_late_op(input fu_op op);
+    unique case (op) inside
+      ADD, SUB, ADDW, SUBW,  // Add and subtract
+      XORL, ORL, ANDL, ANDN, ORN, XNOR,  // Logic
+      SLL, SRL, SRA, SLLW, SRLW, SRAW,  // Shifts
+      ROL, ROLW, ROR, RORI, RORIW, RORW,  // Rotates
+      SLTS, SLTU,  // Set lower than
+      SH1ADD, SH2ADD, SH3ADD, SH1ADDUW, SH2ADDUW, SH3ADDUW, ADDUW, SLLIUW,  // Zba
+      BEXT, BEXTI,  // Bit extract
+      CZERO_EQZ, CZERO_NEZ,  // Zicond
+      SEXTB, SEXTH, ZEXTH,  // Sign and zero extension
+      MIN, MAX, MINU, MAXU:  // Minimum and maximum
+      return 1'b1;
+      default: return 1'b0;
     endcase
   endfunction
 

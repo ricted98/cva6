@@ -98,6 +98,14 @@ module issue_stage
     output logic [2:0] fpu_rm_o,
     // ALU2 FU is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_o,
+    // The late unit can take an op issued this cycle - EX_STAGE
+    input logic late_ready_i,
+    // Late unit op is valid - EX_STAGE
+    output logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_o,
+    // Operand of the late op that comes from a load: 0 operand a, 1 operand b - EX_STAGE
+    output logic late_load_operand_o,
+    // Tag of that load - EX_STAGE
+    output logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_o,
     // CSR is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] csr_valid_o,
     // CVXIF FU is valid - EX_STAGE
@@ -205,6 +213,7 @@ module issue_stage
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0][WbPortBits-1:0] rename_rs_producer_wb_port;
   logic [CVA6Cfg.NrIssuePorts-1:0][2:0] rename_rs_producer_in_rob;
   logic [CVA6Cfg.NrIssuePorts-1:0] use_alu2_iro;
+  logic [CVA6Cfg.NrIssuePorts-1:0] use_late_iro;
   logic [CVA6Cfg.NrIssuePorts-1:0][WbPortBits-1:0] rename_alloc_prev_producer_wb_port;
   logic [WbPortBits-1:0] rename_cancel_prev_producer_wb_port;
   logic rename_cancel_valid;
@@ -283,13 +292,14 @@ module issue_stage
     assign decoded_ready_time = ariane_pkg::producer_ready_time(
         decoded_instr_i[i].fu, decoded_instr_i[i].op
     );
-    // An instruction with an exception never forwards its result
+    // An instruction with an exception never forwards its result; a late op writes back when its
+    // load returns
     assign rename_alloc_ready_time[i] = '{
-            unknown: decoded_ready_time.unknown || decoded_instr_i[i].ex.valid,
+            unknown: decoded_ready_time.unknown || decoded_instr_i[i].ex.valid || use_late_iro[i],
             count: decoded_ready_time.count
         };
     assign rename_alloc_wb_port[i] = WbPortBits'(ariane_pkg::producer_wb_port(
-        decoded_instr_i[i].fu, use_alu2_iro[i]
+        decoded_instr_i[i].fu, use_alu2_iro[i], use_late_iro[i]
     ));
     assign rename_rs[i][0] = issue_instr_sb_iro[i].rs1;
     assign rename_rs[i][1] = issue_instr_sb_iro[i].rs2;
@@ -384,6 +394,11 @@ module issue_stage
       .rs_producer_wb_port_i   (rename_rs_producer_wb_port),
       .rs_producer_in_rob_i    (rename_rs_producer_in_rob),
       .use_alu2_o              (use_alu2_iro),
+      .late_ready_i,
+      .late_valid_o,
+      .late_load_operand_o,
+      .late_load_tag_o,
+      .use_late_o              (use_late_iro),
       .fu_data_o               (fu_data_o),
       .alu_bypass_o            (alu_bypass_o),
       .rs1_forwarding_o        (rs1_forwarding_o),
@@ -435,6 +450,10 @@ module issue_stage
       .dcls_common_regfile_data_i,
       .dcls_common_regfile_ctrl_o
   );
+
+  `ASSERT_KNOWN(UseLateKnown_A, use_late_iro)
+  // One op enters the late unit per cycle
+  `ASSERT(OneLateOp_A, $onehot0(late_valid_o))
 
 `ifdef INC_ASSERT
   // Result of each ROB entry can be forwarded: completed without exception, or on the result bus

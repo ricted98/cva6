@@ -209,6 +209,7 @@ sources:
       - core/cva6_pipeline.sv
       - core/alu.sv
       - core/alu_wrapper.sv
+      - core/late_unit.sv
       - core/aes.sv
       - core/fpu_wrap.sv # depends on fpnew_pkg, above
       - core/branch_unit.sv

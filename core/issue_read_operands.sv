@@ -107,6 +107,16 @@ module issue_read_operands
     output logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_o,
     // The instruction of each slot goes to the second ALU - ISSUE_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] use_alu2_o,
+    // The late unit can take an op issued this cycle - EX_STAGE
+    input logic late_ready_i,
+    // Late unit op is valid - EX_STAGE
+    output logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_o,
+    // Operand of the late op that comes from a load: 0 operand a, 1 operand b - EX_STAGE
+    output logic late_load_operand_o,
+    // Tag of that load - EX_STAGE
+    output logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_o,
+    // The instruction of each slot goes to the late unit - ISSUE_STAGE
+    output logic [CVA6Cfg.NrIssuePorts-1:0] use_late_o,
     // CSR is valid - EX_STAGE
     output logic [CVA6Cfg.NrIssuePorts-1:0] csr_valid_o,
     // CVXIF FU is valid - EX_STAGE
@@ -158,7 +168,7 @@ module issue_read_operands
   localparam OPERANDS_PER_INSTR = CVA6Cfg.NrRgprPorts / CVA6Cfg.NrIssuePorts;
 
   typedef struct packed {
-    logic none, load, store, alu, alu2, ctrl_flow, mult, csr, fpu, fpu_vec, cvxif;
+    logic none, load, store, alu, alu2, late, ctrl_flow, mult, csr, fpu, fpu_vec, cvxif;
   } fus_busy_t;
 
   logic [CVA6Cfg.NrIssuePorts-1:0] stall_raw, stall_rs1, stall_rs2, stall_rs3;
@@ -185,6 +195,9 @@ module issue_read_operands
   logic [1:0] fpu_fmt_n, fpu_fmt_q;
   logic [2:0] fpu_rm_n, fpu_rm_q;
   logic [CVA6Cfg.NrIssuePorts-1:0] alu2_valid_n, alu2_valid_q;
+  logic [CVA6Cfg.NrIssuePorts-1:0] late_valid_d, late_valid_q;
+  logic late_load_operand_d, late_load_operand_q;
+  logic [CVA6Cfg.TRANS_ID_BITS-1:0] late_load_tag_d, late_load_tag_q;
   logic [CVA6Cfg.NrIssuePorts-1:0] lsu_valid_n, lsu_valid_q;
   logic [CVA6Cfg.NrIssuePorts-1:0] csr_valid_n, csr_valid_q;
   logic [CVA6Cfg.NrIssuePorts-1:0] branch_valid_n, branch_valid_q;
@@ -236,6 +249,10 @@ module issue_read_operands
   alu_bypass_t alu_bypass, alu_bypass_n, alu_bypass_q;
   logic is_alu_bypass;
   logic [1:0] use_alu2;
+  // Late unit steering: the op of the slot goes late and waits for the load producing an operand
+  logic [CVA6Cfg.NrIssuePorts-1:0] use_late;
+  logic [CVA6Cfg.NrIssuePorts-1:0] load_operand;  // That operand: 0 operand a, 1 operand b
+  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] load_tag;  // Tag of that load
 
   riscv::instruction_t [CVA6Cfg.NrIssuePorts-1:0] orig_instr;
   for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
@@ -310,6 +327,9 @@ module issue_read_operands
   assign fpu_fmt_o = fpu_fmt_q;
   assign fpu_rm_o = fpu_rm_q;
   assign alu2_valid_o = alu2_valid_q;
+  assign late_valid_o = late_valid_q;
+  assign late_load_operand_o = late_load_operand_q;
+  assign late_load_tag_o = late_load_tag_q;
   assign cvxif_valid_o = CVA6Cfg.CvxifEn ? cvxif_valid_q : '0;
   assign cvxif_off_instr_o = CVA6Cfg.CvxifEn ? cvxif_off_instr_q : '0;
   assign stall_issue_o = stall_raw[0];
@@ -336,6 +356,7 @@ module issue_read_operands
     assign use_alu2 = '0;
   end
   assign use_alu2_o = use_alu2[CVA6Cfg.NrIssuePorts-1:0];
+
   assign tinst_o = CVA6Cfg.RVH ? tinst_q : '0;
   // ---------------
   // Issue Stage
@@ -369,6 +390,10 @@ module issue_read_operands
     if (!lsu_ready_i) begin
       fus_busy[0].load  = 1'b1;
       fus_busy[0].store = 1'b1;
+    end
+
+    if (!late_ready_i) begin
+      fus_busy[0].late = 1'b1;
     end
 
     if (CVA6Cfg.SuperscalarEn) begin
@@ -408,7 +433,10 @@ module issue_read_operands
         end
         // AES shares one_cycle_data and the FLU result with the ALU, branch unit and CSR
         ALU, AES: begin
-          if (issue_instr_i[0].fu == ALU && use_alu2[0]) begin
+          // One op enters the late unit per cycle; the ALUs stay free
+          if (use_late[0]) begin
+            fus_busy[CVA6Cfg.NrIssuePorts-1].late = 1'b1;
+          end else if (issue_instr_i[0].fu == ALU && use_alu2[0]) begin
             fus_busy[CVA6Cfg.NrIssuePorts-1].alu2 = 1'b1;
           end else begin
             fus_busy[CVA6Cfg.NrIssuePorts-1].alu = 1'b1;
@@ -450,7 +478,9 @@ module issue_read_operands
       unique case (issue_instr_i[i].fu)
         NONE: fu_busy[i] = fus_busy[i].none;
         ALU: begin
-          if (CVA6Cfg.SuperscalarEn && use_alu2[i]) begin
+          if (use_late[i]) begin
+            fu_busy[i] = fus_busy[i].late;
+          end else if (CVA6Cfg.SuperscalarEn && use_alu2[i]) begin
             fu_busy[i] = fus_busy[i].alu2;
           end else begin
             fu_busy[i] = fus_busy[i].alu;
@@ -553,6 +583,55 @@ module issue_read_operands
     end
   end
 
+  // ----------------------------------
+  // Late unit steering
+  // An ALU op goes late when one operand waits for a load in flight and the other can be read now.
+  // ----------------------------------
+
+  logic [CVA6Cfg.NrIssuePorts-1:0] rs1_waits_load, rs2_waits_load;  // written by a load in flight
+  logic [CVA6Cfg.NrIssuePorts-1:0] rs1_readable, rs2_readable;  // read or forwarded this cycle
+  logic [CVA6Cfg.NrIssuePorts-1:0] late_blocked;  // the pairing of the slots keeps the op early
+
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_late_steering
+    // rs1 is operand a and rs2 operand b, unless the PC or an immediate replaces them
+    assign rs1_waits_load[i] = rs1_has_raw[i] && !issue_instr_i[i].use_pc &&
+        rs_producer_unknown_i[i][0] && (rs_producer_wb_port_i[i][0] == LOAD_WB) &&
+        !rs_written[i][0];
+    assign rs2_waits_load[i] = rs2_has_raw[i] && !issue_instr_i[i].use_imm &&
+        rs_producer_unknown_i[i][1] && (rs_producer_wb_port_i[i][1] == LOAD_WB) &&
+        !rs_written[i][1];
+
+    assign rs1_readable[i] = !rs1_has_raw[i] || rs1_valid[i];
+    assign rs2_readable[i] = !rs2_has_raw[i] || rs2_valid[i];
+
+    assign use_late[i] = (issue_instr_i[i].fu == ALU) && is_late_op(issue_instr_i[i].op) &&
+        !issue_instr_i[i].ex.valid && !late_blocked[i] &&
+        ((rs1_waits_load[i] && rs2_readable[i]) || (rs2_waits_load[i] && rs1_readable[i]));
+
+    assign load_operand[i] = rs2_waits_load[i];
+    assign load_tag[i] = rs2_waits_load[i] ? idx_hzd_rs2[i] : idx_hzd_rs1[i];
+  end
+
+  if (CVA6Cfg.SuperscalarEn) begin : gen_late_blocked
+    // Slot 1 reads the result of slot 0. An ALU op reads integer registers only.
+    logic slot1_reads_slot0;
+    assign slot1_reads_slot0 = (issue_instr_i[0].rd != '0) &&
+        !(CVA6Cfg.FpPresent && is_rd_fpr(issue_instr_i[0].op)) &&
+        (((issue_instr_i[1].rs1 == issue_instr_i[0].rd) && !issue_instr_i[1].use_zimm) ||
+         (issue_instr_i[1].rs2 == issue_instr_i[0].rd));
+
+    // The ALU bypass takes the result of slot 0 from the ALU, not from the late unit
+    assign late_blocked[0] = is_alu_bypass && issue_instr_valid_i[1] && slot1_reads_slot0;
+    // The rename table names an older producer for the result of slot 0
+    // TODO: Optionally send slot 1 late when slot 0 is the load it waits for, with the tag of slot 0
+    // as load_tag[1].
+    assign late_blocked[1] = slot1_reads_slot0;
+  end else begin : gen_no_late_blocked
+    assign late_blocked = '0;
+  end
+
+  assign use_late_o = use_late;
+
   // ---------------
   // Register stage
   // ---------------
@@ -599,6 +678,16 @@ module issue_read_operands
 
       if (CVA6Cfg.CvxifEn) begin
         stall_raw[0] = x_transaction_rejected ? 1'b0 : stall_rs1[0] || stall_rs2[0] || stall_rs3[0];
+      end
+
+      // A late op waits for its load operand in the late unit, not at issue
+      if (use_late[i]) begin
+        stall_raw[i] = 1'b0;
+        if (load_operand[i]) begin
+          stall_rs2[i] = 1'b0;
+        end else begin
+          stall_rs1[i] = 1'b0;
+        end
       end
     end
 
@@ -718,13 +807,20 @@ module issue_read_operands
     fpu_fmt_n      = '0;
     fpu_rm_n       = '0;
     alu2_valid_n   = '0;
+    late_valid_d   = '0;
+    late_load_operand_d = 1'b0;
+    late_load_tag_d = '0;
     csr_valid_n    = '0;
     branch_valid_n = '0;
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
       if (!issue_instr_i[i].ex.valid && issue_instr_valid_i[i] && issue_ack_o[i]) begin
         case (issue_instr_i[i].fu)
           ALU: begin
-            if (CVA6Cfg.SuperscalarEn && use_alu2[i]) begin
+            if (use_late[i]) begin
+              late_valid_d[i] = 1'b1;
+              late_load_operand_d = load_operand[i];
+              late_load_tag_d = load_tag[i];
+            end else if (CVA6Cfg.SuperscalarEn && use_alu2[i]) begin
               alu2_valid_n[i] = 1'b1;
             end else begin
               alu_valid_n[i] = 1'b1;
@@ -768,6 +864,7 @@ module issue_read_operands
       mult_valid_n   = '0;
       fpu_valid_n    = '0;
       alu2_valid_n   = '0;
+      late_valid_d   = '0;
       csr_valid_n    = '0;
       branch_valid_n = '0;
     end
@@ -784,6 +881,9 @@ module issue_read_operands
       fpu_fmt_q      <= '0;
       fpu_rm_q       <= '0;
       alu2_valid_q   <= '0;
+      late_valid_q   <= '0;
+      late_load_operand_q <= 1'b0;
+      late_load_tag_q <= '0;
       csr_valid_q    <= '0;
       branch_valid_q <= '0;
     end else begin
@@ -795,6 +895,9 @@ module issue_read_operands
       fpu_fmt_q      <= fpu_fmt_n;
       fpu_rm_q       <= fpu_rm_n;
       alu2_valid_q   <= alu2_valid_n;
+      late_valid_q   <= late_valid_d;
+      late_load_operand_q <= late_load_operand_d;
+      late_load_tag_q <= late_load_tag_d;
       csr_valid_q    <= csr_valid_n;
       branch_valid_q <= branch_valid_n;
     end
