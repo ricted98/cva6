@@ -89,6 +89,8 @@ module ex_stage
     input logic csr_commit_i,
     // MULT instruction is valid - ISSUE_STAGE
     input logic [CVA6Cfg.NrIssuePorts-1:0] mult_valid_i,
+    // Entries cancelled by a mispredict, one bit per tag - ISSUE_STAGE
+    input logic [CVA6Cfg.NR_SB_ENTRIES-1:0] cancelled_entries_i,
     // LSU is ready - ISSUE_STAGE
     output logic lsu_ready_o,
     // LSU instruction is valid - ISSUE_STAGE
@@ -491,8 +493,8 @@ module ex_stage
   ) i_mult (
       .clk_i,
       .rst_ni,
-      // Mispredicted branches cancel the slot-1 instruction issued with them. Abort it in mult too.
-      .flush_i        (flush_i | (CVA6Cfg.SpeculativeSb && resolved_branch_o.valid && resolved_branch_o.is_mispredict && mult_valid_i[CVA6Cfg.NrIssuePorts-1])),
+      .flush_i,
+      .cancelled_entries_i,
       .mult_valid_i(|mult_valid_i),
       .fu_data_i(mult_data),
       .result_o(mult_result),

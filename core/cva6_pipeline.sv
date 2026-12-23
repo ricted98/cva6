@@ -396,6 +396,7 @@ module cva6_pipeline
   exception_t store_exception_ex_id;
   // MULT
   logic [CVA6Cfg.NrIssuePorts-1:0] mult_valid_id_ex;
+  logic [CVA6Cfg.NR_SB_ENTRIES-1:0] cancelled_entries_id_ex;
   // FPU
   logic fpu_ready_ex_id;
   logic fpu_early_valid_ex_id;
@@ -874,6 +875,7 @@ CVA6Cfg.NrCommitPorts
       .we_fpr_i                  (we_fpr_commit_id),
       .commit_instr_o            (commit_instr_id_commit),
       .commit_drop_o             (commit_drop_id_commit),
+      .cancelled_entries_o       (cancelled_entries_id_ex),
       .commit_ack_i              (commit_ack_commit_id),
       // Performance Counters
       .stall_issue_o             (stall_issue),
@@ -950,6 +952,7 @@ CVA6Cfg.NrCommitPorts
       .csr_hs_ld_st_inst_o(csr_hs_ld_st_inst_ex),  // signals a Hypervisor Load/Store Instruction
       // MULT
       .mult_valid_i(mult_valid_id_ex),
+      .cancelled_entries_i(cancelled_entries_id_ex),
       // LSU
       .lsu_ready_o(lsu_ready_ex_id),
       .lsu_valid_i(lsu_valid_id_ex),

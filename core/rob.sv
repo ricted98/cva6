@@ -100,6 +100,9 @@ module rob #(
     // Write-back port of that binding - RENAME_TABLE
     output logic [WbPortBits-1:0] cancel_restore_wb_port_o,
 
+    // Entries cancelled by a mispredict, one bit per tag - EX_STAGE
+    output logic [CVA6Cfg.NR_SB_ENTRIES-1:0] cancelled_entries_o,
+
     // Issue pointer - RVFI
     output logic [ CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] rvfi_issue_pointer_o,
     // Commit pointer - RVFI
@@ -243,6 +246,8 @@ module rob #(
   for (genvar i = 0; i < NumEntries; i++) begin : gen_entry_status
     assign still_issued[i] = entry_q[i].state.allocated &&
         !(CVA6Cfg.SpeculativeSb && entry_q[i].state.cancelled);
+    assign cancelled_entries_o[i] = CVA6Cfg.SpeculativeSb && entry_q[i].state.allocated &&
+        entry_q[i].state.cancelled;
     assign allocated_by_parity[i%2][i/2] = entry_q[i].state.allocated;
   end
 
@@ -382,7 +387,8 @@ module rob #(
       for (int unsigned i = 0; i < NumEntries; i++) begin
         if (TagBits'(TagBits'(i) - after_flu_wb) < speculative_distance) begin
           entry_d[i].state.cancelled = 1'b1;
-          // A cancelled multiplication is aborted and never writes back: complete it for the drop
+          // A cancelled division is aborted and never writes back: complete it for the drop. A
+          // multiplication writes back before its entry is free again.
           if (entry_q[i].instr.fu == ariane_pkg::MULT) begin
             entry_d[i].state.completed = 1'b1;
           end
@@ -483,6 +489,7 @@ module rob #(
   `ASSERT_KNOWN(StillIssuedKnown_A, fwd_o.still_issued)
   `ASSERT_KNOWN(ResultValidKnown_A, fwd_o.result_valid)
   `ASSERT_KNOWN(IsCsrKnown_A, fwd_o.is_csr)
+  `ASSERT_KNOWN(CancelledEntriesKnown_A, cancelled_entries_o)
   `ASSERT_KNOWN(CancelValidKnown_A, cancel_valid_o)
   `ASSERT_KNOWN(RvfiIssuePointerKnown_A, rvfi_issue_pointer_o)
   `ASSERT_KNOWN(RvfiCommitPointerKnown_A, rvfi_commit_pointer_o)

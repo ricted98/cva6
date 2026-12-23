@@ -12,6 +12,8 @@ module mult
     input  logic                                 rst_ni,
     // Flush - CONTROLLER
     input  logic                                 flush_i,
+    // Entries cancelled by a mispredict, one bit per tag - ISSUE_STAGE
+    input  logic     [CVA6Cfg.NR_SB_ENTRIES-1:0] cancelled_entries_i,
     // FU data needed to execute instruction - ISSUE_STAGE
     input  fu_data_t                             fu_data_i,
     // Mult instruction is valid - ISSUE_STAGE
@@ -35,6 +37,7 @@ module mult
 
   logic div_valid_op;
   logic mul_valid_op;
+  logic div_cancelled;  // the division in progress belongs to a cancelled instruction
   // Input Arbitration
 
   assign mul_valid_op = ~flush_i && mult_valid_i && (fu_data_i.operation inside { MUL, MULH, MULHU, MULHSU, MULW, CLMUL, CLMULH, CLMULR });
@@ -122,6 +125,10 @@ module mult
   // ---------------------
   // Serial Divider
   // ---------------------
+  // A division in progress keeps the divider busy without a new one entering. A cancelled one is
+  // aborted: it would stall the instructions of the correct path. The ROB completes its entry.
+  assign div_cancelled = !mult_ready_o && !div_valid_op && cancelled_entries_i[div_trans_id];
+
   serdiv #(
       .CVA6Cfg(CVA6Cfg),
       .WIDTH  (CVA6Cfg.XLEN)
@@ -134,7 +141,7 @@ module mult
       .opcode_i ({rem, div_signed}),   // 00: udiv, 10: urem, 01: div, 11: rem
       .in_vld_i (div_valid_op),
       .in_rdy_o (mult_ready_o),
-      .flush_i  (flush_i),
+      .flush_i  (flush_i || div_cancelled),
       .out_vld_o(div_valid),
       .out_rdy_i(div_ready_i),
       .id_o     (div_trans_id),

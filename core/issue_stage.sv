@@ -156,6 +156,8 @@ module issue_stage
     output scoreboard_entry_t [CVA6Cfg.NrCommitPorts-1:0] commit_instr_o,
     // Instruction is cancelled - COMMIT_STAGE
     output logic [CVA6Cfg.NrCommitPorts-1:0] commit_drop_o,
+    // Entries cancelled by a mispredict, one bit per tag - EX_STAGE
+    output logic [CVA6Cfg.NR_SB_ENTRIES-1:0] cancelled_entries_o,
     // Commit acknowledge - COMMIT_STAGE
     input logic [CVA6Cfg.NrCommitPorts-1:0] commit_ack_i,
     // Issue stall - PERF_COUNTERS
@@ -273,6 +275,7 @@ module issue_stage
       .cancel_restore_valid_o  (rename_cancel_prev_producer_valid),
       .cancel_restore_tag_o    (rename_cancel_prev_producer_tag),
       .cancel_restore_wb_port_o(rename_cancel_prev_producer_wb_port),
+      .cancelled_entries_o,
       .rvfi_issue_pointer_o,
       .rvfi_commit_pointer_o
   );
